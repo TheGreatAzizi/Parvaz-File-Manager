@@ -132,6 +132,11 @@ pub struct Browser {
     headers: RefCell<Vec<SortHeader>>,
     popover: RefCell<Option<gtk::PopoverMenu>>,
     row_widgets: Rc<RefCell<Vec<glib::WeakRef<gtk::Widget>>>>,
+
+    // Drag & drop state: the paths carried by the drag that started in this
+    // tab, and whether that drag was consumed by one of our own drop targets.
+    drag_paths: RefCell<Vec<PathBuf>>,
+    drag_landed: Cell<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -219,6 +224,222 @@ fn unique_new_name(parent: &Path, base: &str, is_dir: bool) -> String {
         }
     }
     format!("{stem} 2{ext}")
+}
+
+/// Serialize `paths` as a `text/uri-list` payload (CRLF-separated `file://`
+/// URIs) for the drag content provider.
+fn format_uri_list(paths: &[PathBuf]) -> String {
+    let mut out = String::new();
+    for path in paths {
+        if let Ok(uri) = glib::filename_to_uri(path, None::<&str>) {
+            out.push_str(&uri);
+            out.push_str("\r\n");
+        }
+    }
+    out
+}
+
+/// The drag content provider for `paths`: a `gdk::FileList` (the native GTK
+/// file format, understood by every GTK application) unioned with an explicit
+/// `text/uri-list` payload that browsers, terminals and non-GTK apps read.
+fn provider_for_paths(paths: &[PathBuf]) -> gdk::ContentProvider {
+    let files: Vec<gio::File> = paths.iter().map(gio::File::for_path).collect();
+    let list = gdk::FileList::from_array(&files);
+    let native = gdk::ContentProvider::for_value(&list.to_value());
+    let bytes = glib::Bytes::from(format_uri_list(paths).as_bytes());
+    let text = gdk::ContentProvider::for_bytes("text/uri-list", &bytes);
+    gdk::ContentProvider::new_union(&[native, text])
+}
+
+/// Attach a drag source to a row: dragging starts a file drag carrying the
+/// whole selection when the row is part of it, otherwise just the row itself.
+fn attach_row_drag(row: &gtk::Box, weak: &Weak<Browser>) {
+    let drag = gtk::DragSource::new();
+    drag.set_actions(gdk::DragAction::COPY | gdk::DragAction::MOVE);
+    let row_weak = row.downgrade();
+    {
+        let weak = weak.clone();
+        drag.connect_prepare(move |_, _x, _y| {
+            let Some(widget) = row_weak.upgrade() else {
+                return None;
+            };
+            let Some(browser) = weak.upgrade() else {
+                return None;
+            };
+            let pos = read_row_position(&widget);
+            if pos == u32::MAX {
+                return None;
+            }
+            let Some(d) = browser.data_at(pos) else {
+                return None;
+            };
+            if d.is_trash {
+                return None;
+            }
+            // Drag the whole selection when the row belongs to it.
+            let selected = browser.selected();
+            let paths: Vec<PathBuf> = if selected.len() > 1
+                && selected.iter().any(|s| s.path == d.path)
+            {
+                selected.iter().map(|s| s.path.clone()).collect()
+            } else {
+                vec![d.path.clone()]
+            };
+            *browser.drag_paths.borrow_mut() = paths.clone();
+            browser.drag_landed.set(false);
+            Some(provider_for_paths(&paths))
+        });
+    }
+    {
+        // A drag that leaves the application as a MOVE: the receiving side
+        // took the data, so the sources go to the Trash (recoverable).
+        let weak = weak.clone();
+        drag.connect_drag_end(move |_, _, delete_data| {
+            let Some(browser) = weak.upgrade() else {
+                return;
+            };
+            if !delete_data || browser.drag_landed.get() {
+                return;
+            }
+            let paths = browser.drag_paths.borrow().clone();
+            if paths.is_empty() {
+                return;
+            }
+            if let Some(app) = browser.app.upgrade() {
+                run_app_job(
+                    &app,
+                    bare_label(i18n::tr("move_to_trash")),
+                    Job::Trash { paths },
+                    None,
+                    |_| {},
+                );
+            }
+        });
+    }
+    row.add_controller(drag);
+}
+
+/// Attach a drop target to a row: folders accept the drop into themselves,
+/// everything else forwards to the folder currently being browsed.
+fn attach_row_drop(row: &gtk::Box, weak: &Weak<Browser>) {
+    let drop = gtk::DropTarget::new(
+        gdk::FileList::static_type(),
+        gdk::DragAction::COPY | gdk::DragAction::MOVE,
+    );
+    let row_weak = row.downgrade();
+    {
+        // Only folder rows light up while a drag passes over them: dropping
+        // on anything else simply lands in the current folder.
+        let weak = weak.clone();
+        let row_weak = row_weak.clone();
+        drop.connect_enter(move |_, _x, _y| {
+            if let (Some(widget), Some(browser)) = (row_weak.upgrade(), weak.upgrade()) {
+                let pos = read_row_position(&widget);
+                let is_folder = pos != u32::MAX
+                    && browser
+                        .data_at(pos)
+                        .map(|d| d.is_dir && !d.is_trash)
+                        .unwrap_or(false);
+                if is_folder {
+                    widget.add_css_class("parvaz-drop-hover");
+                }
+            }
+            gdk::DragAction::COPY | gdk::DragAction::MOVE
+        });
+    }
+    {
+        let row_weak = row_weak.clone();
+        drop.connect_leave(move |_| {
+            if let Some(widget) = row_weak.upgrade() {
+                widget.remove_css_class("parvaz-drop-hover");
+            }
+        });
+    }
+    {
+        let weak = weak.clone();
+        drop.connect_drop(move |target, value, _x, _y| {
+            let Some(widget) = row_weak.upgrade() else {
+                return false;
+            };
+            widget.remove_css_class("parvaz-drop-hover");
+            let Ok(list) = value.get::<gdk::FileList>() else {
+                return false;
+            };
+            let mut sources: Vec<PathBuf> = list.files().iter().filter_map(gio::File::path).collect();
+            if sources.is_empty() {
+                return false;
+            }
+            let copy = target
+                .current_event_state()
+                .contains(gdk::ModifierType::CONTROL_MASK);
+            let Some(browser) = weak.upgrade() else {
+                return false;
+            };
+            let pos = read_row_position(&widget);
+            if pos == u32::MAX {
+                return false;
+            }
+            let Some(d) = browser.data_at(pos) else {
+                return false;
+            };
+            // Folders take the drop into themselves; anything else (and the
+            // Trash) resolves to the folder currently being browsed.
+            let dest = if d.is_dir && !d.is_trash {
+                d.path.clone()
+            } else {
+                match browser.current_dir() {
+                    Some(p) => p,
+                    None => return false,
+                }
+            };
+            // Dropping items that already live in the destination is a no-op.
+            sources.retain(|s| *s != dest && s.parent() != Some(dest.as_path()));
+            if sources.is_empty() {
+                return false;
+            }
+            browser.drag_landed.set(true);
+            browser.launch_copy_or_move(sources, dest, !copy);
+            true
+        });
+    }
+    row.add_controller(drop);
+}
+
+/// A drop target for a whole view: drops on empty space land in the folder
+/// currently being browsed.
+fn build_view_drop(weak: &Weak<Browser>) -> gtk::DropTarget {
+    let drop = gtk::DropTarget::new(
+        gdk::FileList::static_type(),
+        gdk::DragAction::COPY | gdk::DragAction::MOVE,
+    );
+    let weak = weak.clone();
+    drop.connect_drop(move |target, value, _x, _y| {
+        let Ok(list) = value.get::<gdk::FileList>() else {
+            return false;
+        };
+        let mut sources: Vec<PathBuf> =
+            list.files().iter().filter_map(gio::File::path).collect();
+        if sources.is_empty() {
+            return false;
+        }
+        let copy = target
+            .current_event_state()
+            .contains(gdk::ModifierType::CONTROL_MASK);
+        let Some(browser) = weak.upgrade() else {
+            return false;
+        };
+        let Some(dest) = browser.current_dir() else {
+            return false;
+        };
+        sources.retain(|s| *s != dest && s.parent() != Some(dest.as_path()));
+        if sources.is_empty() {
+            return false;
+        }
+        browser.drag_landed.set(true);
+        browser.launch_copy_or_move(sources, dest, !copy);
+        true
+    });
+    drop
 }
 
 /// Attach a right-click gesture to a row widget. The row's model position is
@@ -505,6 +726,8 @@ impl Browser {
                     row.add_css_class("parvaz-row");
                     row.set_hexpand(true);
                     attach_row_gesture(&row, &weak);
+                    attach_row_drag(&row, &weak);
+                    attach_row_drop(&row, &weak);
                     let w: gtk::Widget = row.clone().upcast();
                     reg.borrow_mut().push(w.downgrade());
                     list_item.set_child(Some(&row));
@@ -577,6 +800,8 @@ impl Browser {
                     cell.set_valign(gtk::Align::Start);
                     cell.set_width_request(100);
                     attach_row_gesture(&cell, &weak);
+                    attach_row_drag(&cell, &weak);
+                    attach_row_drop(&cell, &weak);
                     let w: gtk::Widget = cell.clone().upcast();
                     reg.borrow_mut().push(w.downgrade());
                     list_item.set_child(Some(&cell));
@@ -621,6 +846,20 @@ impl Browser {
             grid_scroll.set_hexpand(true);
             grid_scroll.set_vexpand(true);
             grid_scroll.add_css_class("parvaz-grid-scroll");
+
+            // ----- Drag & drop: empty space --------------------------------
+            // Drops that miss every row (empty area inside either view) land
+            // in the folder currently being browsed.
+            {
+                let weak_list = weak.clone();
+                let drop_list = build_view_drop(&weak_list);
+                list_view.add_controller(drop_list);
+            }
+            {
+                let weak_grid = weak.clone();
+                let drop_grid = build_view_drop(&weak_grid);
+                grid_view.add_controller(drop_grid);
+            }
 
             // ----- Status / loading pages ---------------------------------
             let status_page = adw::StatusPage::new();
@@ -1024,6 +1263,8 @@ impl Browser {
                 headers: RefCell::new(Vec::new()),
                 popover: RefCell::new(None),
                 row_widgets: row_registry,
+                drag_paths: RefCell::new(Vec::new()),
+                drag_landed: Cell::new(false),
             }
         });
 
@@ -2396,7 +2637,7 @@ fn path_lexists(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
 
-fn read_row_position(w: &gtk::Widget) -> u32 {
+fn read_row_position(w: &impl IsA<gtk::Widget>) -> u32 {
     unsafe {
         w.data::<Rc<Cell<u32>>>("parvaz-row-pos")
             .map(|p| (*p.as_ptr()).get())

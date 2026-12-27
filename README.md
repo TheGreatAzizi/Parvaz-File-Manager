@@ -61,6 +61,7 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 - **Copy, cut, paste** — `Ctrl+C` / `Ctrl+X` / `Ctrl+V`, plus copy path (`Ctrl+Shift+C`). The clipboard understands the GNOME/KDE `copy`/`cut` + `file://` URI format, so files copied in Nautilus, Dolphin or Parvaz can be pasted into each other.
 - **Copy to… / Move to…** — right-click the selection and pick *Copy to…* or *Move to…* to send files straight into another folder, without touching the clipboard.
 - **Batch rename** — select several files, right-click and choose *Batch Rename…* to edit all their names at once in a single window.
+- **Drag & drop** — drag items onto a folder row to **move** them there (hold **Ctrl** to copy instead), or onto empty space to drop them into the current folder. Name collisions ask the usual Skip/Replace question; dragging files out of Parvaz to another application works through the standard `text/uri-list` format.
 - **Conflict handling** — name collisions offer **Skip Existing**, **Replace** or **Cancel**.
 - **Background progress** — long operations run with a progress window and a Cancel button.
 - **Trash** — Move to Trash (`Delete`), restore from Trash, Empty Trash, or permanently delete with confirmation (`Shift+Delete`).
