@@ -121,40 +121,45 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh dist
-          cat > notes.md <<EOF
-          ## Parvaz ${VERSION}
+          cat > notes.md <<'EOF'
+          ## Parvaz @VERSION@
 
           A fast, modern GTK4/libadwaita file manager for Wayland/Hyprland — free software under **GPL-3.0-or-later**.
 
           ### Install on Arch / Parch Linux
 
-          \`\`\`bash
+          ```bash
           sudo pacman -S --needed gtk4 libadwaita
-          tar -xzf ${PACKAGE} -C ~/.local --strip-components=1
-          \`\`\`
+          tar -xzf @PACKAGE@ -C ~/.local --strip-components=1
+          ```
 
           Make sure `~/.local/bin` is in your `PATH`, then launch **Parvaz** from your application launcher or run `parvaz`.
-          For USB drives, partitions and phones in the sidebar, also install \`udisks2\`, \`gvfs\`, \`gvfs-mtp\`, \`gvfs-gphoto2\` and \`libmtp\`.
+          For USB drives, partitions and phones in the sidebar, also install `udisks2`, `gvfs`, `gvfs-mtp`, `gvfs-gphoto2` and `libmtp`.
 
           ### نصب روی آرچ / پارچ لینوکس
 
-          \`\`\`bash
+          ```bash
           sudo pacman -S --needed gtk4 libadwaita
-          tar -xzf ${PACKAGE} -C ~/.local --strip-components=1
-          \`\`\`
+          tar -xzf @PACKAGE@ -C ~/.local --strip-components=1
+          ```
 
-          مطمئن شوید \`~/.local/bin\` در \`PATH\` شما قرار دارد، سپس **پرواز** را از فهرست برنامه‌ها اجرا کنید یا در پایانه \`parvaz\` را بزنید. برای شناسایی فلش، پارتیشن و گوشی در کناربرگ، بسته‌های \`udisks2\`، \`gvfs\`، \`gvfs-mtp\`، \`gvfs-gphoto2\` و \`libmtp\` را نیز نصب کنید.
+          مطمئن شوید `~/.local/bin` در `PATH` شما قرار دارد، سپس **پرواز** را از فهرست برنامه‌ها اجرا کنید یا در پایانه `parvaz` را بزنید. برای شناسایی فلش، پارتیشن و گوشی در کناربرگ، بسته‌های `udisks2`، `gvfs`، `gvfs-mtp`، `gvfs-gphoto2` و `libmtp` را نیز نصب کنید.
 
           ### Assets
 
-          - \`${PACKAGE}\` — x86_64 Linux binary, desktop entry, icon, license and README (built on Arch Linux)
-          - \`${PACKAGE}.sha256\` — SHA-256 checksum
+          - `@PACKAGE@` — x86_64 Linux binary, desktop entry, icon, license and README (built on Arch Linux)
+          - `@PACKAGE@.sha256` — SHA-256 checksum
           EOF
+          sed -i \
+            -e "s|@VERSION@|${VERSION}|g" \
+            -e "s|@PACKAGE@|${PACKAGE}|g" \
+            notes.md
           if changelog="$(gh api "repos/${GH_REPO}/releases/generate-notes" \
               -f tag_name="${TAG}" -f target_commitish="${GITHUB_SHA}" --jq .body 2>/dev/null)"; then
             printf '\n%s\n' "$changelog" >> notes.md
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Parvaz $VERSION" --notes-file notes.md
             gh release upload "$TAG" dist/*.tar.gz dist/*.sha256 --clobber
           else
             gh release create "$TAG" dist/*.tar.gz dist/*.sha256 \
