@@ -9,6 +9,25 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+
+/// The tag database, decoded once and cached for the process lifetime so the
+/// list view can look up badges per row without re-reading the file each
+/// time. `save` refreshes the cache; the file is read again only on first use.
+static CACHE: OnceLock<Mutex<Option<BTreeMap<PathBuf, Meta>>>> = OnceLock::new();
+
+fn cache_lock() -> std::sync::MutexGuard<'static, Option<BTreeMap<PathBuf, Meta>>> {
+    CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn read_disk() -> BTreeMap<PathBuf, Meta> {
+    fs::read_to_string(store_path())
+        .map(|s| decode(&s))
+        .unwrap_or_default()
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Meta {
@@ -134,7 +153,13 @@ pub fn encode(map: &BTreeMap<PathBuf, Meta>) -> String {
 }
 
 pub fn load() -> BTreeMap<PathBuf, Meta> {
-    fs::read_to_string(store_path()).map(|s| decode(&s)).unwrap_or_default()
+    let mut guard = cache_lock();
+    if let Some(map) = guard.as_ref() {
+        return map.clone();
+    }
+    let map = read_disk();
+    *guard = Some(map.clone());
+    map
 }
 
 pub fn save(map: &BTreeMap<PathBuf, Meta>) -> Result<(), String> {
@@ -144,11 +169,23 @@ pub fn save(map: &BTreeMap<PathBuf, Meta>) -> Result<(), String> {
     }
     let tmp = path.with_extension("tsv.tmp");
     fs::write(&tmp, encode(map)).map_err(|e| e.to_string())?;
-    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    // Keep the in-memory cache in sync with what was just written.
+    let mut guard = cache_lock();
+    *guard = Some(map.clone());
+    Ok(())
 }
 
 pub fn get(path: &Path) -> Meta {
-    load().get(path).cloned().unwrap_or_default()
+    let mut guard = cache_lock();
+    if guard.is_none() {
+        *guard = Some(read_disk());
+    }
+    guard
+        .as_ref()
+        .and_then(|m| m.get(path))
+        .cloned()
+        .unwrap_or_default()
 }
 
 /// Set the same tags and rating on every path (empty tags + rating 0 clears).

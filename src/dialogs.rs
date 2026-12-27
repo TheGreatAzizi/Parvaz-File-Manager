@@ -151,6 +151,7 @@ pub fn show_shortcuts(parent: &impl IsA<gtk::Window>) {
                 ("sc_prev_tab_sc", "<Control><Shift>Tab"),
                 ("sc_location_sc", "<Control>l"),
                 ("sc_search_sc", "<Control>f"),
+                ("sc_indexed_search_sc", "<Control><Shift>f"),
                 ("sc_hidden_sc", "<Control>h"),
                 ("sc_preview_sc", "F3"),
                 ("sc_list_sc", "<Control>1"),
@@ -172,7 +173,8 @@ pub fn show_shortcuts(parent: &impl IsA<gtk::Window>) {
                 ("sc_home_sc", "<Alt>Home"),
                 ("sc_open_sc", "Return"),
                 ("sc_open_tab_sc", "<Control>Return"),
-                ("sc_terminal_sc", "F4"),
+                ("sc_terminal_sc", "<Shift>F4"),
+                ("sc_embedded_terminal_sc", "F4"),
             ],
         ),
         (
@@ -192,6 +194,9 @@ pub fn show_shortcuts(parent: &impl IsA<gtk::Window>) {
                 ("sc_delete_sc", "<Shift>Delete"),
                 ("sc_properties_sc", "<Alt>Return"),
                 ("sc_select_all_sc", "<Control>a"),
+                ("sc_select_invert_sc", "<Control><Shift>a"),
+                ("sc_select_pattern_sc", "<Control><Shift>s"),
+                ("sc_tags_sc", "<Control><Shift>g"),
             ],
         ),
     ];
