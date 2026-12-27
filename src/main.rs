@@ -117,6 +117,7 @@ fn register_accels(app: &adw::Application) {
         ("win.view-mode::list", &["<Control>1"]),
         ("win.view-mode::grid", &["<Control>2"]),
         ("win.sidebar", &["F9"]),
+        ("win.split", &["F8"]),
         ("win.refresh", &["F5"]),
         ("win.back", &["<Alt>Left"]),
         ("win.forward", &["<Alt>Right"]),

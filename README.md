@@ -45,6 +45,7 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 - **Tabs** — new tab (`Ctrl+T`), close (`Ctrl+W`), reopen closed tab (`Ctrl+Shift+T`), cycle with `Ctrl+Tab` / `Ctrl+Shift+Tab`, and open the selection in a new tab (`Ctrl+Return`).
 - **Address and history** — clickable breadcrumb path; `Ctrl+L` opens a location entry that accepts paths, `~/…`, `file://` URIs and `..`; back, forward and parent history on `Alt+Left` / `Alt+Right` / `Alt+Up`, plus `Alt+Home` for your home folder.
 - **Sidebar and pinned folders** — common places, pinned folders, devices and Trash. Right-click any folder and choose *Pin to Sidebar*; manage pins in Preferences or remove them from the same menu.
+- **Split view** (`F8`) — open a second panel beside the current one, each with its own location, history and search. Drag files between the panels to copy or move them; shortcuts and menus act on the panel you last clicked or typed in.
 - **Search** — `Ctrl+F` filters the current folder instantly, or simply start typing while the file list is focused. An optional recursive search includes subfolders. Matching is case-insensitive and understands Persian text (`ی`/`ي`, `ک`/`ك`, diacritics, ZWNJ and Persian/Arabic digits).
 - **Session restore** — optionally reopens the tabs and folders that were open when Parvaz last closed.
 
@@ -157,6 +158,7 @@ PARVAZ_LANG=fa parvaz    # force the Persian interface
 | Toggle preview pane | `F3` |
 | List view / icon view | `Ctrl+1` / `Ctrl+2` |
 | Toggle sidebar | `F9` |
+| Toggle split view (two panels) | `F8` |
 | Refresh | `F5` |
 | Preferences | `Ctrl+,` |
 | Back / forward / parent folder / home | `Alt+Left` / `Alt+Right` / `Alt+Up` / `Alt+Home` |

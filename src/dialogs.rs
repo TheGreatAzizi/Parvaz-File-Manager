@@ -156,6 +156,7 @@ pub fn show_shortcuts(parent: &impl IsA<gtk::Window>) {
                 ("sc_list_sc", "<Control>1"),
                 ("sc_grid_sc", "<Control>2"),
                 ("sc_sidebar_sc", "F9"),
+                ("sc_split_sc", "F8"),
                 ("sc_refresh_sc", "F5"),
                 ("sc_shortcuts_sc", "F1"),
                 ("sc_settings_sc", "<Control>comma"),

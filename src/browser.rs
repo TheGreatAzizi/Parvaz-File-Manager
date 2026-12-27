@@ -137,6 +137,12 @@ pub struct Browser {
     // tab, and whether that drag was consumed by one of our own drop targets.
     drag_paths: RefCell<Vec<PathBuf>>,
     drag_landed: Cell<bool>,
+
+    // Split view: the second panel shown beside this one (F8), and the paned
+    // that holds both.
+    companion: RefCell<Option<Rc<Browser>>>,
+    split_on: Cell<bool>,
+    split_row: gtk::Paned,
 }
 
 // ---------------------------------------------------------------------------
@@ -1037,13 +1043,44 @@ impl Browser {
             status_bar.append(&space_label);
 
             // ----- Assemble root ------------------------------------------
+            // A horizontal Paned holds the main listing and (in split view)
+            // a companion panel; with no end child the main listing takes the
+            // whole width.
+            let split_row = gtk::Paned::new(gtk::Orientation::Horizontal);
+            split_row.set_hexpand(true);
+            split_row.set_vexpand(true);
+            split_row.set_start_child(Some(&content_row));
+            split_row.set_resize_start_child(true);
+            split_row.set_resize_end_child(true);
+            split_row.set_shrink_start_child(false);
+            split_row.set_shrink_end_child(true);
+
             let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
             root.add_css_class("parvaz-browser");
             root.set_hexpand(true);
             root.set_vexpand(true);
             root.append(&search_revealer);
-            root.append(&content_row);
+            root.append(&split_row);
             root.append(&status_bar);
+
+            // Tag the panel root so the app can follow clicks and keyboard
+            // focus into the panel the user is working in (split view).
+            unsafe {
+                root.set_data("parvaz-browser", weak.clone());
+            }
+            {
+                let gesture = gtk::GestureClick::new();
+                gesture.set_button(0);
+                gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+                let weak_app2 = weak_app.clone();
+                let weak_self = weak.clone();
+                gesture.connect_pressed(move |_, _, _, _| {
+                    if let (Some(app), Some(b)) = (weak_app2.upgrade(), weak_self.upgrade()) {
+                        app.set_control_browser(b);
+                    }
+                });
+                root.add_controller(gesture);
+            }
 
             // ----- Signals ------------------------------------------------
             {
@@ -1265,6 +1302,9 @@ impl Browser {
                 row_widgets: row_registry,
                 drag_paths: RefCell::new(Vec::new()),
                 drag_landed: Cell::new(false),
+                companion: RefCell::new(None),
+                split_on: Cell::new(false),
+                split_row,
             }
         });
 
@@ -2380,6 +2420,9 @@ impl Browser {
                 )));
             }
         }
+        if let Some(c) = self.companion.borrow().as_ref() {
+            c.set_view(mode);
+        }
         self.update_view_page();
     }
 
@@ -2388,11 +2431,100 @@ impl Browser {
         self.sorter.changed(gtk::SorterChange::Different);
         self.update_sort_header();
         self.update_status();
+        if let Some(c) = self.companion.borrow().as_ref() {
+            c.set_sort(sort);
+        }
     }
 
     pub fn set_single_click(&self, on: bool) {
         self.list_view.set_single_click_activate(on);
         self.grid_view.set_single_click_activate(on);
+        if let Some(c) = self.companion.borrow().as_ref() {
+            c.set_single_click(on);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Split view (second panel, F8)
+    // -----------------------------------------------------------------------
+
+    /// Open or close the second panel in this tab.
+    pub fn set_split(&self, on: bool) {
+        if self.split_on.get() == on {
+            return;
+        }
+        if on {
+            self.open_companion();
+        } else {
+            self.close_companion();
+        }
+    }
+
+    pub fn toggle_split(self: &Rc<Self>) {
+        self.set_split(!self.split_on.get());
+    }
+
+    fn open_companion(self: &Rc<Self>) {
+        let Some(app) = self.app.upgrade() else { return };
+        let loc = self.current_location();
+        let companion = Browser::new(&app, loc);
+        companion.start();
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        container.add_css_class("parvaz-companion");
+        // Tag the whole companion (header included) so clicks and keyboard
+        // focus inside it mark it as the panel being worked in.
+        unsafe {
+            container.set_data("parvaz-browser", Rc::downgrade(&companion));
+        }
+        {
+            let gesture = gtk::GestureClick::new();
+            gesture.set_button(0);
+            gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let weak_app2 = Rc::downgrade(&app);
+            let weak_self = Rc::downgrade(&companion);
+            gesture.connect_pressed(move |_, _, _, _| {
+                if let (Some(app), Some(b)) = (weak_app2.upgrade(), weak_self.upgrade()) {
+                    app.set_control_browser(b);
+                }
+            });
+            container.add_controller(gesture);
+        }
+        container.append(&companion.header);
+        container.append(&companion.root);
+        *self.companion.borrow_mut() = Some(companion);
+        self.split_row.set_end_child(Some(&container));
+        let w = self.split_row.width();
+        if w > 0 {
+            self.split_row.set_position(w / 2);
+        }
+        self.split_on.set(true);
+    }
+
+    fn close_companion(&self) {
+        self.split_row.set_end_child(None::<&gtk::Widget>);
+        *self.companion.borrow_mut() = None;
+        self.split_on.set(false);
+        if let Some(app) = self.app.upgrade() {
+            app.update_actions();
+        }
+    }
+
+    /// The open companion panel, if any.
+    pub fn companion(&self) -> Option<Rc<Browser>> {
+        self.companion.borrow().clone()
+    }
+
+    /// True while the second panel is open.
+    pub fn is_split(&self) -> bool {
+        self.split_on.get()
+    }
+
+    /// Reload this listing and the companion panel's.
+    pub fn reload_related(&self) {
+        self.reload();
+        if let Some(c) = self.companion() {
+            c.reload();
+        }
     }
 
     /// Open the Properties window for the selection (or the current folder

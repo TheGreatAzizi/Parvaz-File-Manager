@@ -20,7 +20,7 @@ use libadwaita::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 /// File-list payload of the system clipboard (GNOME/KDE `x-special` text form).
 #[derive(Clone, Debug)]
@@ -41,6 +41,9 @@ pub struct AppState {
     pub browsers: RefCell<HashMap<usize, Rc<Browser>>>,
     closed_tabs: RefCell<Vec<Location>>,
     clip: RefCell<Option<Clip>>,
+    /// The panel the user is currently working in (last click / keyboard
+    /// focus), used so shortcuts and menus follow the focused split panel.
+    control: RefCell<Option<Weak<Browser>>>,
     config: RefCell<Config>,
     pub sort_state: Cell<SortState>,
     pub view_mode: Cell<ViewMode>,
@@ -119,6 +122,7 @@ fn build_app_menu() -> gio::Menu {
     view.append(Some(i18n::tr("show_hidden")), Some("win.show-hidden"));
     view.append(Some(i18n::tr("toggle_preview")), Some("win.preview-pane"));
     view.append(Some(i18n::tr("sidebar_toggle")), Some("win.sidebar"));
+    view.append(Some(i18n::tr("toggle_split")), Some("win.split"));
     menu.append_section(None, &view);
 
     let extra = gio::Menu::new();
@@ -305,6 +309,7 @@ impl AppState {
                 browsers: RefCell::new(HashMap::new()),
                 closed_tabs: RefCell::new(Vec::new()),
                 clip: RefCell::new(None),
+                control: RefCell::new(None),
                 config: RefCell::new(cfg),
                 sort_state: Cell::new(init_sort),
                 view_mode: Cell::new(init_view),
@@ -469,6 +474,35 @@ impl AppState {
         self.browsers.borrow().get(&key).cloned()
     }
 
+    /// Mark `b` as the panel the user is working in.
+    pub fn set_control_browser(&self, b: Rc<Browser>) {
+        *self.control.borrow_mut() = Some(Rc::downgrade(&b));
+    }
+
+    /// The browser the user is currently working in: the panel that most
+    /// recently received a click or keyboard focus, as long as it lives inside
+    /// the active tab. Falls back to the active tab's own browser.
+    pub fn controlled_browser(&self) -> Option<Rc<Browser>> {
+        let Some(active) = self.active_browser() else {
+            return None;
+        };
+        let ctrl = self.control.borrow().as_ref().and_then(|w| w.upgrade());
+        let Some(ctrl) = ctrl else {
+            return Some(active);
+        };
+        // The controlled panel must be part of the active tab's widget tree
+        // (the panel itself, or a companion panel inside it).
+        let active_ptr = active.root.as_ptr() as usize;
+        let mut cur: Option<gtk::Widget> = Some(ctrl.root.clone().upcast());
+        while let Some(w) = cur {
+            if w.as_ptr() as usize == active_ptr {
+                return Some(ctrl);
+            }
+            cur = w.parent();
+        }
+        Some(active)
+    }
+
     fn on_tab_selected(&self) {
         if let Some(browser) = self.active_browser() {
             self.header.set_title_widget(Some(&browser.header));
@@ -602,6 +636,9 @@ impl AppState {
         let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
         for b in list {
             b.update_compact();
+            if let Some(c) = b.companion() {
+                c.update_compact();
+            }
         }
     }
 
@@ -767,12 +804,12 @@ impl AppState {
     pub fn refresh_all_browsers(&self) {
         let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
         for b in list {
-            b.reload();
+            b.reload_related();
         }
     }
 
     pub fn navigate_active(&self, loc: Location) {
-        if let Some(b) = self.active_browser() {
+        if let Some(b) = self.controlled_browser() {
             b.navigate(loc, true);
         }
     }
@@ -784,9 +821,11 @@ impl AppState {
         let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
         let home = glib::home_dir();
         for b in list {
-            if let Some(dir) = b.current_dir() {
-                if dir.starts_with(root) {
-                    b.navigate(Location::Local(home.clone()), true);
+            for panel in std::iter::once(b.clone()).chain(b.companion()) {
+                if let Some(dir) = panel.current_dir() {
+                    if dir.starts_with(root) {
+                        panel.navigate(Location::Local(home.clone()), true);
+                    }
                 }
             }
         }
@@ -1122,37 +1161,37 @@ impl AppState {
 
         // --- navigation / view ---
         self.add_simple("win.location", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.start_location_edit(None);
             }
         });
         self.add_simple("win.search", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.toggle_search_focus();
             }
         });
         self.add_simple("win.back", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.go_back();
             }
         });
         self.add_simple("win.forward", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.go_forward();
             }
         });
         self.add_simple("win.up", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.go_up();
             }
         });
         self.add_simple("win.refresh", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.reload();
             }
         });
         self.add_simple("win.select-all", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.select_all();
             }
         });
@@ -1193,102 +1232,107 @@ impl AppState {
                 ViewMode::List
             });
         });
+        self.add_bool("win.split", false, |app, v| {
+            if let Some(b) = app.controlled_browser() {
+                b.set_split(v);
+            }
+        });
 
         // --- file operations ---
         self.add_simple("win.open", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.open_selected(false);
             }
         });
         self.add_simple("win.open-tab", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.open_selected(true);
             }
         });
         self.add_simple("win.open-terminal", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 if let Some(dir) = b.current_dir() {
                     app.open_terminal(&dir);
                 }
             }
         });
         self.add_simple("win.copy", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.copy_selection(false);
             }
         });
         self.add_simple("win.cut", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.copy_selection(true);
             }
         });
         self.add_simple("win.paste", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.paste_clipboard();
             }
         });
         self.add_simple("win.copy-path", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.copy_paths();
             }
         });
         self.add_simple("win.duplicate", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.duplicate_selected();
             }
         });
         self.add_simple("win.rename", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.rename_selected();
             }
         });
         self.add_simple("win.batch-rename", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.batch_rename();
             }
         });
         self.add_simple("win.copy-to", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.copy_to(false);
             }
         });
         self.add_simple("win.move-to", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.copy_to(true);
             }
         });
         self.add_simple("win.trash", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.trash_selected();
             }
         });
         self.add_simple("win.delete", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.delete_selected();
             }
         });
         self.add_simple("win.restore", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.restore_selected();
             }
         });
         self.add_simple("win.empty-trash", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.empty_trash();
             }
         });
         self.add_simple("win.new-folder", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.new_folder();
             }
         });
         self.add_simple("win.new-file", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.new_file();
             }
         });
         self.add_simple("win.properties", |app| {
-            if let Some(b) = app.active_browser() {
+            if let Some(b) = app.controlled_browser() {
                 b.show_properties();
             }
         });
@@ -1325,7 +1369,7 @@ impl AppState {
 
     /// Enable/disable menu entries and shortcuts depending on the active tab.
     pub fn update_actions(&self) {
-        let Some(b) = self.active_browser() else {
+        let Some(b) = self.controlled_browser() else {
             for (name, action) in self.actions.borrow().iter() {
                 match *name {
                     "win.new-tab"
@@ -1370,6 +1414,7 @@ impl AppState {
         set("win.sort-desc", true);
         set("win.sort-column", true);
         set("win.view-mode", true);
+        set("win.split", true);
         set("win.properties", n > 0);
         set("win.go-home", true);
         set("win.settings", true);
@@ -1394,6 +1439,8 @@ impl AppState {
         set("win.empty-trash", trash);
         set("win.new-folder", !trash);
         set("win.new-file", !trash);
+        // The split-view checkmark follows the controlled panel.
+        self.set_action_state("win.split", &b.is_split().to_variant());
     }
 
     // ---------------------------------------------------------------------
@@ -1402,6 +1449,11 @@ impl AppState {
 
     fn on_key_pressed(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        // Follow keyboard focus into the panel the user is working in, so
+        // type-ahead / Enter / Escape act on the focused split panel.
+        if let Some(b) = browser_under(focus.as_ref()) {
+            self.set_control_browser(b);
+        }
         let mut editable = false;
         let mut cur = focus;
         while let Some(w) = cur {
@@ -1419,7 +1471,7 @@ impl AppState {
         let sup = state.contains(gdk::ModifierType::SUPER_MASK);
 
         if keyval == gdk::Key::Escape {
-            if let Some(b) = self.active_browser() {
+            if let Some(b) = self.controlled_browser() {
                 if b.handle_escape() {
                     return glib::Propagation::Stop;
                 }
@@ -1429,7 +1481,7 @@ impl AppState {
 
         if keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter {
             if !alt && !sup {
-                if let Some(b) = self.active_browser() {
+                if let Some(b) = self.controlled_browser() {
                     b.open_selected(ctrl);
                 }
                 return glib::Propagation::Stop;
@@ -1445,18 +1497,18 @@ impl AppState {
                 return glib::Propagation::Proceed;
             }
             if ch == '/' {
-                if let Some(b) = self.active_browser() {
+                if let Some(b) = self.controlled_browser() {
                     b.start_location_edit(Some("/"));
                 }
                 return glib::Propagation::Stop;
             }
             if ch == '~' {
-                if let Some(b) = self.active_browser() {
+                if let Some(b) = self.controlled_browser() {
                     b.start_location_edit(Some("~/"));
                 }
                 return glib::Propagation::Stop;
             }
-            if let Some(b) = self.active_browser() {
+            if let Some(b) = self.controlled_browser() {
                 b.type_ahead(ch);
                 return glib::Propagation::Stop;
             }
@@ -1469,6 +1521,22 @@ impl AppState {
 /// actions must be registered under their bare name.
 fn register_action_name(name: &'static str) -> &'static str {
     name.strip_prefix("win.").unwrap_or(name)
+}
+
+/// Find the panel (Browser) that owns `widget`, by walking up the widget tree
+/// to the root tagged in `Browser::new`. Used to follow keyboard focus in
+/// split view.
+fn browser_under(widget: Option<&gtk::Widget>) -> Option<Rc<Browser>> {
+    let mut cur = widget;
+    while let Some(w) = cur {
+        if let Some(ptr) = unsafe { w.data::<Weak<Browser>>("parvaz-browser") } {
+            if let Some(b) = unsafe { (*ptr.as_ptr()).upgrade() } {
+                return Some(b);
+            }
+        }
+        cur = w.parent();
+    }
+    None
 }
 
 /// Quote a string for POSIX `sh`.

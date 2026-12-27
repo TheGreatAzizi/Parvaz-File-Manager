@@ -779,6 +779,12 @@ window.parvaz-properties-window headerbar {
   font-size: 1em;
 }
 
+/* ----- Split view (second panel) ------------------------------------------- */
+
+.parvaz-companion {
+  border-inline-start: 1px solid @parvaz_border;
+}
+
 /* ----- Drag & drop feedback ----------------------------------------------- */
 
 .parvaz-row.parvaz-drop-hover,
