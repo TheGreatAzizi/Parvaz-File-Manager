@@ -184,6 +184,8 @@ pub fn show_shortcuts(parent: &impl IsA<gtk::Window>) {
                 ("sc_copy_sc", "<Control>c"),
                 ("sc_cut_sc", "<Control>x"),
                 ("sc_paste_sc", "<Control>v"),
+                ("sc_undo_sc", "<Control>z"),
+                ("sc_redo_sc", "<Control><Shift>z"),
                 ("sc_duplicate_sc", "<Control><Shift>d"),
                 ("sc_copy_path_sc", "<Control><Shift>c"),
                 ("sc_trash_sc", "Delete"),

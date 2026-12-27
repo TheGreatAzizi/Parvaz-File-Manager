@@ -29,6 +29,14 @@ pub enum Job {
     /// (old, new) pairs; renames within the same folder.
     Rename { pairs: Vec<(PathBuf, PathBuf)> },
     EmptyTrash,
+    /// Create a ZIP archive at `dest` from `sources`.
+    CompressZip { sources: Vec<PathBuf>, dest: PathBuf },
+    /// Extract an archive into the new folder `dest`.
+    Extract {
+        archive: PathBuf,
+        dest: PathBuf,
+        kind: crate::archive::ArchiveKind,
+    },
 }
 
 #[derive(Debug)]
@@ -249,6 +257,20 @@ fn outcome_for(name: &str, ok_count: usize, errors: Vec<String>) -> OpOutcome {
         "delete" => i18n::deleted(ok_count),
         "restore" => i18n::restored(ok_count),
         "rename" => i18n::renamed(ok_count),
+        "compress" => {
+            if ok_count > 0 {
+                i18n::tr("archive_created").to_string()
+            } else {
+                String::new()
+            }
+        }
+        "extract" => {
+            if ok_count > 0 {
+                i18n::tr("archive_extracted").to_string()
+            } else {
+                String::new()
+            }
+        }
         "empty" => i18n::empty_trash_done(),
         _ => String::new(),
     };
@@ -456,6 +478,28 @@ fn execute(job: &Job, tx: &mpsc::Sender<Poke>, cancel: &AtomicBool) -> OpOutcome
             }
             emit(tx, total, total, "");
             outcome_for("restore", ok_count, errors)
+        }
+        Job::CompressZip { sources, dest } => {
+            let label = dest
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            emit(tx, 0, 0, &label);
+            match crate::archive::create_zip(dest, sources) {
+                Ok(()) => outcome_for("compress", 1, errors),
+                Err(m) => outcome_for("compress", 0, vec![m]),
+            }
+        }
+        Job::Extract { archive, dest, kind } => {
+            let label = archive
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            emit(tx, 0, 0, &label);
+            match crate::archive::extract(archive, dest, *kind) {
+                Ok(()) => outcome_for("extract", 1, errors),
+                Err(m) => outcome_for("extract", 0, vec![m]),
+            }
         }
         Job::EmptyTrash => {
             let trash = gio::File::for_uri("trash:///");

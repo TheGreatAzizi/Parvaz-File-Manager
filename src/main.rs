@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Parvaz — a fast, modern GTK4/libadwaita file manager.
 
+mod archive;
 mod app;
 mod batchrename;
 mod browser;
@@ -17,6 +18,7 @@ mod properties;
 mod sidebar;
 mod theme;
 mod thumbs;
+mod undo;
 
 use app::AppState;
 use gtk::gio;
@@ -132,6 +134,8 @@ fn register_accels(app: &adw::Application) {
         ("win.copy", &["<Control>c"]),
         ("win.cut", &["<Control>x"]),
         ("win.paste", &["<Control>v"]),
+        ("win.undo", &["<Control>z"]),
+        ("win.redo", &["<Control><Shift>z", "<Control>y"]),
         ("win.duplicate", &["<Control><Shift>d"]),
         ("win.copy-path", &["<Control><Shift>c"]),
         ("win.trash", &["Delete"]),

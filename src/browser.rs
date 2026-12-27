@@ -320,11 +320,13 @@ fn attach_row_drag(row: &gtk::Box, weak: &Weak<Browser>) {
                 return;
             }
             if let Some(app) = browser.app.upgrade() {
-                run_app_job(
+                let plan = crate::undo::Plan::Trash(paths.clone());
+                run_app_job_tracked(
                     &app,
                     bare_label(i18n::tr("move_to_trash")),
                     Job::Trash { paths },
                     None,
+                    Some(plan),
                     |_| {},
                 );
             }
@@ -3088,6 +3090,17 @@ impl Browser {
         section.append(Some(i18n::tr("move_to")), Some("win.move-to"));
         menu.append_section(None, &section);
 
+        let archives = sel
+            .iter()
+            .filter(|d| !d.is_dir && crate::archive::kind_of(&d.name).is_some())
+            .count();
+        let section = gio::Menu::new();
+        if archives > 0 {
+            section.append(Some(i18n::tr("extract_here")), Some("win.extract"));
+        }
+        section.append(Some(i18n::tr("compress")), Some("win.compress"));
+        menu.append_section(None, &section);
+
         let section = gio::Menu::new();
         if n == 1 {
             section.append(Some(i18n::tr("rename")), Some("win.rename"));
@@ -3144,11 +3157,31 @@ fn run_app_job<F>(
 ) where
     F: Fn(&Rc<AppState>) + 'static,
 {
+    run_app_job_tracked(app, title, job, select_after, None, on_success);
+}
+
+/// Like [`run_app_job`], but records the finished operation in the undo
+/// history when `plan` is given.
+fn run_app_job_tracked<F>(
+    app: &Rc<AppState>,
+    title: &str,
+    job: Job,
+    select_after: Option<PathBuf>,
+    plan: Option<crate::undo::Plan>,
+    on_success: F,
+) where
+    F: Fn(&Rc<AppState>) + 'static,
+{
     let weak_app = Rc::downgrade(app);
     fileops::start_operation(&app.window, title, job, move |outcome| {
         let Some(app) = weak_app.upgrade() else {
             return;
         };
+        if let Some(plan) = plan.as_ref() {
+            if let Some(entry) = crate::undo::settle(plan) {
+                app.record_undo(entry);
+            }
+        }
         if outcome.cancelled {
             app.toast(&i18n::op_cancelled());
             app.after_fs_change(None);
@@ -3411,11 +3444,13 @@ impl Browser {
             return;
         }
         let Some(app) = self.app.upgrade() else { return };
-        run_app_job(
+        let plan = crate::undo::Plan::copy(&pairs);
+        run_app_job_tracked(
             &app,
             bare_label(i18n::tr("duplicate")),
             Job::Copy { pairs },
             first_dest,
+            Some(plan),
             |_| {},
         );
     }
@@ -3444,11 +3479,13 @@ impl Browser {
         let on_apply = Rc::new(move |pairs: Vec<(PathBuf, PathBuf)>| {
             let Some(app) = weak_app.upgrade() else { return };
             let select = pairs.first().map(|p| p.1.clone());
-            run_app_job(
+            let plan = crate::undo::Plan::move_(&pairs);
+            run_app_job_tracked(
                 &app,
                 bare_label(i18n::tr("batch_rename")),
                 Job::Rename { pairs },
                 select,
+                Some(plan),
                 |_| {},
             );
         });
@@ -3607,13 +3644,18 @@ fn launch_paste(
     pairs: Vec<(PathBuf, PathBuf)>,
     first_dest: Option<PathBuf>,
 ) {
+    let plan = if cut {
+        crate::undo::Plan::move_(&pairs)
+    } else {
+        crate::undo::Plan::copy(&pairs)
+    };
     let (title, job) = if cut {
         (i18n::tr("cut"), Job::Move { pairs })
     } else {
         (i18n::tr("copy"), Job::Copy { pairs })
     };
     let select = first_dest;
-    run_app_job(app, title, job, select, move |app| {
+    run_app_job_tracked(app, title, job, select, Some(plan), move |app| {
         if cut {
             if let Some(c) = app.clip() {
                 if c.cut {
@@ -3651,15 +3693,18 @@ impl Browser {
                 true,
                 move || {
                     let Some(app) = weak_app.upgrade() else { return };
-                    run_app_job(&app, &title, Job::Trash { paths }, None, |_| {});
+                    let plan = crate::undo::Plan::Trash(paths.clone());
+                    run_app_job_tracked(&app, &title, Job::Trash { paths }, None, Some(plan), |_| {});
                 },
             );
         } else {
-            run_app_job(
+            let plan = crate::undo::Plan::Trash(paths.clone());
+            run_app_job_tracked(
                 &app,
                 bare_label(i18n::tr("move_to_trash")),
                 Job::Trash { paths },
                 None,
+                Some(plan),
                 |_| {},
             );
         }
@@ -3779,6 +3824,167 @@ impl Browser {
 }
 
 // ---------------------------------------------------------------------------
+// Archives
+// ---------------------------------------------------------------------------
+
+fn unique_child(dir: &Path, name: &str, is_dir: bool) -> PathBuf {
+    let direct = dir.join(name);
+    if !path_lexists(&direct) {
+        return direct;
+    }
+    dir.join(unique_new_name(dir, name, is_dir))
+}
+
+impl Browser {
+    /// Ask for a name, then create a ZIP archive of the selection in the
+    /// current folder.
+    pub fn compress_selected(self: &Rc<Self>) {
+        if self.is_trash() {
+            return;
+        }
+        let sel = self.selected();
+        if sel.is_empty() {
+            return;
+        }
+        let Some(dir) = self.current_dir() else { return };
+        let Some(app) = self.app.upgrade() else { return };
+        let names: Vec<String> = sel.iter().map(|d| d.name.clone()).collect();
+        let folder_name = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let suggested = crate::archive::suggested_zip_name(
+            &names,
+            &folder_name,
+            i18n::tr("archive_default"),
+        );
+        let initial = unique_child(&dir, &suggested, false)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or(suggested);
+        let sources: Vec<PathBuf> = sel.iter().map(|d| d.path.clone()).collect();
+        let weak_app = Rc::downgrade(&app);
+        dialogs::prompt_name(
+            &app.window,
+            i18n::tr("compress_title"),
+            i18n::tr("compress_body"),
+            &initial,
+            i18n::tr("compress_action"),
+            true,
+            move |mut name| {
+                let Some(app) = weak_app.upgrade() else { return };
+                if !name.to_lowercase().ends_with(".zip") {
+                    name.push_str(".zip");
+                }
+                if name.contains('/') {
+                    app.toast(i18n::tr("name_exists"));
+                    return;
+                }
+                let dest = dir.join(&name);
+                if path_lexists(&dest) {
+                    app.toast(i18n::tr("name_exists"));
+                    return;
+                }
+                run_app_job_tracked(
+                    &app,
+                    i18n::tr("compress_title"),
+                    Job::CompressZip {
+                        sources,
+                        dest: dest.clone(),
+                    },
+                    Some(dest.clone()),
+                    Some(crate::undo::Plan::Create(dest)),
+                    |_| {},
+                );
+            },
+        );
+    }
+
+    /// Extract every selected archive into a new folder beside it.
+    pub fn extract_selected(self: &Rc<Self>) {
+        if self.is_trash() {
+            return;
+        }
+        let Some(dir) = self.current_dir() else { return };
+        let Some(app) = self.app.upgrade() else { return };
+        let archives: Vec<(PathBuf, crate::archive::ArchiveKind)> = self
+            .selected()
+            .into_iter()
+            .filter(|d| !d.is_dir)
+            .filter_map(|d| crate::archive::kind_of(&d.name).map(|k| (d.path.clone(), k)))
+            .collect();
+        if archives.is_empty() {
+            return;
+        }
+        // Plan destination folders first so two archives never share one.
+        let mut planned = Vec::new();
+        let mut reserved: Vec<PathBuf> = Vec::new();
+        for (archive, kind) in archives {
+            let name = archive
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let base = crate::archive::extract_folder_name(&name);
+            let mut dest = dir.join(&base);
+            if path_lexists(&dest) || reserved.contains(&dest) {
+                let mut i = 2;
+                loop {
+                    let candidate = dir.join(format!("{base} {i}"));
+                    if !path_lexists(&candidate) && !reserved.contains(&candidate) {
+                        dest = candidate;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            reserved.push(dest.clone());
+            planned.push((archive, dest, kind));
+        }
+        self.run_extract_queue(&app, planned);
+    }
+
+    fn run_extract_queue(
+        self: &Rc<Self>,
+        app: &Rc<AppState>,
+        planned: Vec<(PathBuf, PathBuf, crate::archive::ArchiveKind)>,
+    ) {
+        let planned = Rc::new(RefCell::new(planned));
+        self.run_extract_shared(app, planned);
+    }
+
+    fn run_extract_shared(
+        self: &Rc<Self>,
+        app: &Rc<AppState>,
+        planned: Rc<RefCell<Vec<(PathBuf, PathBuf, crate::archive::ArchiveKind)>>>,
+    ) {
+        if planned.borrow().is_empty() {
+            return;
+        }
+        let (archive, dest, kind) = planned.borrow_mut().remove(0);
+        let weak_browser = Rc::downgrade(self);
+        let weak_app = Rc::downgrade(app);
+        let planned_next = planned.clone();
+        run_app_job_tracked(
+            app,
+            i18n::tr("extract_here"),
+            Job::Extract {
+                archive,
+                dest: dest.clone(),
+                kind,
+            },
+            Some(dest.clone()),
+            Some(crate::undo::Plan::Create(dest)),
+            move |_| {
+                let (Some(browser), Some(app)) = (weak_browser.upgrade(), weak_app.upgrade()) else {
+                    return;
+                };
+                browser.run_extract_shared(&app, planned_next.clone());
+            },
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Rename / new folder / new file
 // ---------------------------------------------------------------------------
 
@@ -3817,6 +4023,9 @@ impl Browser {
                 }
                 match std::fs::rename(&old_path, &target) {
                     Ok(()) => {
+                        app.record_undo(crate::undo::UndoEntry::Moved {
+                            pairs: vec![(target.clone(), old_path.clone())],
+                        });
                         app.after_fs_change(Some(target));
                     }
                     Err(e) => {
@@ -3882,7 +4091,12 @@ impl Browser {
                         .map(|_| ())
                 };
                 match res {
-                    Ok(()) => app.after_fs_change(Some(target)),
+                    Ok(()) => {
+                        app.record_undo(crate::undo::UndoEntry::Created {
+                            paths: vec![target.clone()],
+                        });
+                        app.after_fs_change(Some(target));
+                    }
                     Err(e) => {
                         dialogs::error(&app.window, i18n::tr("operation_failed"), &e.to_string());
                     }

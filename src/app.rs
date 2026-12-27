@@ -57,6 +57,7 @@ pub struct AppState {
     pub prefs: RefCell<Option<Rc<prefs::Preferences>>>,
     actions: RefCell<HashMap<&'static str, gio::SimpleAction>>,
     syncing: Cell<bool>,
+    history: RefCell<crate::undo::History>,
 }
 
 pub fn column_key(col: SortColumn) -> &'static str {
@@ -99,12 +100,16 @@ fn build_app_menu() -> gio::Menu {
     menu.append_section(None, &file);
 
     let edit = gio::Menu::new();
+    edit.append(Some(i18n::tr("undo")), Some("win.undo"));
+    edit.append(Some(i18n::tr("redo")), Some("win.redo"));
     edit.append(Some(i18n::tr("select_all")), Some("win.select-all"));
     edit.append(Some(i18n::tr("paste")), Some("win.paste"));
     edit.append(Some(i18n::tr("copy_path")), Some("win.copy-path"));
     edit.append(Some(i18n::tr("batch_rename")), Some("win.batch-rename"));
     edit.append(Some(i18n::tr("copy_to")), Some("win.copy-to"));
     edit.append(Some(i18n::tr("move_to")), Some("win.move-to"));
+    edit.append(Some(i18n::tr("compress")), Some("win.compress"));
+    edit.append(Some(i18n::tr("extract_here")), Some("win.extract"));
     menu.append_section(None, &edit);
 
     let sort = gio::Menu::new();
@@ -325,6 +330,7 @@ impl AppState {
                 prefs: RefCell::new(None),
                 actions: RefCell::new(HashMap::new()),
                 syncing: Cell::new(false),
+                history: RefCell::new(crate::undo::History::default()),
             }
         });
 
@@ -919,6 +925,74 @@ impl AppState {
     // Toasts / launching external programs
     // ---------------------------------------------------------------------
 
+    pub fn record_undo(&self, entry: crate::undo::UndoEntry) {
+        self.history.borrow_mut().record(entry);
+        self.update_undo_actions();
+    }
+
+    fn update_undo_actions(&self) {
+        let history = self.history.borrow();
+        let actions = self.actions.borrow();
+        if let Some(a) = actions.get("win.undo") {
+            a.set_enabled(history.can_undo());
+        }
+        if let Some(a) = actions.get("win.redo") {
+            a.set_enabled(history.can_redo());
+        }
+    }
+
+    /// Undo (`undoing`) or redo the most recent recorded file operation.
+    pub fn undo_or_redo(self: &Rc<Self>, undoing: bool) {
+        let entry = {
+            let mut h = self.history.borrow_mut();
+            if undoing { h.pop_undo() } else { h.pop_redo() }
+        };
+        let Some(entry) = entry else {
+            self.toast(i18n::tr(if undoing { "nothing_to_undo" } else { "nothing_to_redo" }));
+            return;
+        };
+        let result = crate::undo::apply(&entry, undoing);
+        if let Some(inverse) = result.inverse {
+            let mut h = self.history.borrow_mut();
+            if undoing {
+                h.push_redo(inverse);
+            } else {
+                h.push_undo(inverse);
+            }
+        } else {
+            // Nothing could be reversed; keep the entry so the user can retry
+            // after fixing the cause (for example restoring a missing folder).
+            let mut h = self.history.borrow_mut();
+            if undoing {
+                h.push_undo(entry);
+            } else {
+                h.push_redo(entry);
+            }
+        }
+        if !result.errors.is_empty() {
+            dialogs::error(
+                &self.window,
+                i18n::tr(if undoing { "undo_failed" } else { "redo_failed" }),
+                &result.errors.join("\n"),
+            );
+        } else {
+            self.toast(i18n::tr(if undoing { "undone" } else { "redone" }));
+        }
+        if let Some(select) = result.select.clone() {
+            if let Some(b) = self.controlled_browser() {
+                if let Some(parent) = select.parent() {
+                    if !b.is_trash() && b.current_dir().as_deref() != Some(parent) && parent.is_dir() {
+                        b.navigate(Location::Local(parent.to_path_buf()), true);
+                    }
+                }
+            }
+            self.after_fs_change(Some(select));
+        } else {
+            self.after_fs_change(None);
+        }
+        self.update_undo_actions();
+    }
+
     pub fn toast(&self, msg: &str) {
         if msg.is_empty() {
             return;
@@ -1270,6 +1344,9 @@ impl AppState {
                 b.copy_selection(true);
             }
         });
+        self.add_simple("win.undo", |app| app.undo_or_redo(true));
+        self.add_simple("win.redo", |app| app.undo_or_redo(false));
+        self.update_undo_actions();
         self.add_simple("win.paste", |app| {
             if let Some(b) = app.controlled_browser() {
                 b.paste_clipboard();
@@ -1323,6 +1400,16 @@ impl AppState {
         self.add_simple("win.empty-trash", |app| {
             if let Some(b) = app.controlled_browser() {
                 b.empty_trash();
+            }
+        });
+        self.add_simple("win.compress", |app| {
+            if let Some(b) = app.controlled_browser() {
+                b.compress_selected();
+            }
+        });
+        self.add_simple("win.extract", |app| {
+            if let Some(b) = app.controlled_browser() {
+                b.extract_selected();
             }
         });
         self.add_simple("win.new-folder", |app| {
@@ -1381,7 +1468,9 @@ impl AppState {
                     | "win.quit"
                     | "win.settings"
                     | "win.shortcuts"
-                    | "win.about" => {}
+                    | "win.about"
+                    | "win.undo"
+                    | "win.redo" => {}
                     _ => action.set_enabled(false),
                 }
             }
@@ -1442,6 +1531,14 @@ impl AppState {
         set("win.restore", trash && n > 0);
         set("win.empty-trash", trash);
         set("win.new-folder", !trash);
+        set("win.compress", !trash && n > 0);
+        set(
+            "win.extract",
+            !trash
+                && b.selected()
+                    .iter()
+                    .any(|d| !d.is_dir && crate::archive::kind_of(&d.name).is_some()),
+        );
         set("win.new-file", !trash);
         // The split-view checkmark follows the controlled panel.
         self.set_action_state("win.split", &b.is_split().to_variant());
