@@ -86,7 +86,7 @@ jobs:
           install -m 644 data/parvaz.svg "$pkg/share/icons/hicolor/scalable/apps/"
           install -m 644 LICENSE README.md "$pkg/share/doc/parvaz/"
           desktop-file-validate "$pkg/share/applications/ir.parvaz.Parvaz.desktop"
-          tar -C dist --owner=0 --group=0 -czf "dist/${name}.tar.gz" "$name"
+          (cd dist && tar --owner=0 --group=0 -czf "${name}.tar.gz" "$name")
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
           echo "package=${name}.tar.gz" >> "$GITHUB_OUTPUT"
           ls -lh dist
