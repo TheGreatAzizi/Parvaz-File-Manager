@@ -66,6 +66,7 @@ jobs:
                 rust gtk4 libadwaita pkgconf glib2 desktop-file-utils
               rustc --version
               cargo --version
+              desktop-file-validate data/ir.parvaz.Parvaz.desktop
               cargo test --locked
               cargo build --release --locked
             '
@@ -85,7 +86,6 @@ jobs:
           install -m 644 data/ir.parvaz.Parvaz.desktop "$pkg/share/applications/"
           install -m 644 data/parvaz.svg "$pkg/share/icons/hicolor/scalable/apps/"
           install -m 644 LICENSE README.md "$pkg/share/doc/parvaz/"
-          desktop-file-validate "$pkg/share/applications/ir.parvaz.Parvaz.desktop"
           (cd dist && tar --owner=0 --group=0 -czf "${name}.tar.gz" "$name")
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
           echo "package=${name}.tar.gz" >> "$GITHUB_OUTPUT"
