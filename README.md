@@ -51,7 +51,7 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 
 ### Views, previews and properties
 
-- **List and icon views** — detailed list with sortable **Name**, **Size**, **Type** and **Modified** columns, and an icon grid with small, medium or large icons (`Ctrl+1` / `Ctrl+2`). Click column headers to sort; folders-first ordering is optional.
+- **List and icon views** — detailed list with sortable **Name**, **Size**, **Type** and **Modified** columns, and an icon grid with small, medium or large icons (`Ctrl+1` / `Ctrl+2`) plus live image thumbnails in the icon grid. Click column headers to sort; folders-first ordering is optional.
 - **Live preview pane** (`F3`) — shows text, images and file information beside the listing, including kind, size, modification time and location.
 - **Hidden files** — show or hide dotfiles with `Ctrl+H`.
 - **Properties** (`Alt+Return`) — type, location, permissions, modification time and link target; for folders, recursive size and item counts are calculated in the background.

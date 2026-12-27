@@ -255,10 +255,10 @@ listview.parvaz-list > row {
 }
 
 .parvaz-row {
-  padding: 8px 10px;
-  margin: 2px 8px;
-  border-radius: 11px;
-  min-height: 26px;
+  padding: 6px 10px;
+  margin: 1px 8px;
+  border-radius: 10px;
+  min-height: 24px;
   color: @parvaz_fg;
   transition: background-color 120ms ease-out;
 }
@@ -275,23 +275,24 @@ listview.parvaz-list > row {
   color: @parvaz_muted;
 }
 
+/* Finder-style list selection: a solid accent fill, no border. */
 listview.parvaz-list > row:selected .parvaz-row {
-  background-color: @parvaz_sel_bg;
-  color: @parvaz_on_sel;
-  box-shadow: inset 0 0 0 1px @parvaz_sel_border;
+  background-color: @parvaz_accent;
+  color: @parvaz_accent_fg;
+  box-shadow: none;
 }
 
 listview.parvaz-list > row:selected:hover .parvaz-row {
-  background-color: @parvaz_sel_bg_hover;
+  background-color: @parvaz_accent;
 }
 
 listview.parvaz-list > row:selected .parvaz-row label {
-  color: @parvaz_on_sel;
+  color: @parvaz_accent_fg;
 }
 
 listview.parvaz-list > row:selected .parvaz-row .parvaz-row-meta {
-  color: @parvaz_on_sel;
-  opacity: 0.84;
+  color: @parvaz_accent_fg;
+  opacity: 0.85;
 }
 
 /* Column header ----------------------------------------------------------- */
@@ -330,7 +331,7 @@ button.parvaz-col-btn.active {
 
 gridview.parvaz-grid {
   background-color: transparent;
-  padding: 8px 10px 10px 10px;
+  padding: 12px 14px 14px 14px;
 }
 
 gridview.parvaz-grid > child {
@@ -339,9 +340,9 @@ gridview.parvaz-grid > child {
 }
 
 .parvaz-grid-cell {
-  padding: 14px 8px 10px 8px;
-  margin: 4px;
-  border-radius: 16px;
+  padding: 16px 10px 12px 10px;
+  margin: 5px;
+  border-radius: 18px;
   color: @parvaz_fg;
   transition: background-color 120ms ease-out;
 }
@@ -350,18 +351,19 @@ gridview.parvaz-grid > child {
   background-color: @parvaz_hover;
 }
 
+/* Finder-style icon selection: a soft accent wash, no border. */
 gridview.parvaz-grid > child:selected .parvaz-grid-cell {
-  background-color: @parvaz_sel_bg;
-  color: @parvaz_on_sel;
-  box-shadow: inset 0 0 0 1px @parvaz_sel_border;
+  background-color: alpha(@parvaz_accent, 0.18);
+  color: @parvaz_fg;
+  box-shadow: none;
 }
 
 gridview.parvaz-grid > child:selected:hover .parvaz-grid-cell {
-  background-color: @parvaz_sel_bg_hover;
+  background-color: alpha(@parvaz_accent, 0.26);
 }
 
 gridview.parvaz-grid > child:selected .parvaz-grid-cell .parvaz-grid-label {
-  color: @parvaz_on_sel;
+  color: @parvaz_fg;
 }
 
 .parvaz-grid-label {
@@ -496,8 +498,8 @@ gridview.parvaz-grid > child:selected .parvaz-grid-cell .parvaz-grid-label {
 .parvaz-sidebar row.parvaz-sidebar-item {
   padding: 0;
   margin: 1px 0;
-  min-height: 36px;
-  border-radius: 11px;
+  min-height: 30px;
+  border-radius: 8px;
   transition: background-color 120ms ease-out;
 }
 
@@ -505,10 +507,11 @@ gridview.parvaz-grid > child:selected .parvaz-grid-cell .parvaz-grid-label {
   background-color: @parvaz_hover;
 }
 
+/* Finder-style sidebar selection: solid accent, no border. */
 .parvaz-sidebar row.parvaz-sidebar-item:selected {
-  background-color: @parvaz_sel_bg;
-  color: @parvaz_on_sel;
-  box-shadow: inset 0 0 0 1px @parvaz_sel_border;
+  background-color: @parvaz_accent;
+  color: @parvaz_accent_fg;
+  box-shadow: none;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item image {
@@ -522,7 +525,7 @@ gridview.parvaz-grid > child:selected .parvaz-grid-cell .parvaz-grid-label {
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item:selected image {
-  color: @parvaz_accent;
+  color: @parvaz_accent_fg;
   opacity: 1;
 }
 
@@ -537,7 +540,7 @@ gridview.parvaz-grid > child:selected .parvaz-grid-cell .parvaz-grid-label {
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item:selected label {
-  color: @parvaz_on_sel;
+  color: @parvaz_accent_fg;
   font-weight: 600;
 }
 
@@ -652,7 +655,15 @@ popover.parvaz-context-menu modelbutton:hover {
 }
 
 .parvaz-sidebar row.parvaz-sidebar-device:selected image {
-  color: @parvaz_accent;
+  color: @parvaz_accent_fg;
+  opacity: 1;
+}
+
+/* Selected sidebar rows keep readable labels on the solid accent fill,
+ * overriding the dimmed/italic style of unmounted devices. */
+.parvaz-sidebar row.parvaz-sidebar-item:selected label {
+  color: @parvaz_accent_fg;
+  font-style: normal;
   opacity: 1;
 }
 
@@ -783,6 +794,25 @@ window.parvaz-properties-window headerbar {
 
 .parvaz-companion {
   border-inline-start: 1px solid @parvaz_border;
+}
+
+/* ----- Scrollbars (thin, overlay, Finder-like) ----------------------------- */
+
+scrollbar {
+  background-color: transparent;
+  border: none;
+}
+
+scrollbar slider {
+  min-width: 5px;
+  min-height: 5px;
+  border-radius: 999px;
+  background-color: alpha(@parvaz_fg, 0.28);
+  transition: background-color 120ms ease-out;
+}
+
+scrollbar slider:hover {
+  background-color: alpha(@parvaz_fg, 0.45);
 }
 
 /* ----- Drag & drop feedback ----------------------------------------------- */

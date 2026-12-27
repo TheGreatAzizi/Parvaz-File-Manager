@@ -835,6 +835,19 @@ impl Browser {
                         .unwrap_or(false);
                     let icon_size = app.as_ref().map(|a| a.grid_icon_size.get()).unwrap_or(48);
                     fill_grid_cell(&cell, &d, cut, icon_size);
+                    // Kick off an async thumbnail for images. The cell is
+                    // tagged with the path it shows so a recycled cell
+                    // ignores stale results (see thumbs.rs).
+                    if d.thumb_ok {
+                        unsafe {
+                            cell.set_data("parvaz-thumb-path", d.path.clone());
+                        }
+                        crate::thumbs::load_for_cell(&d.path, icon_size, &cell);
+                    } else {
+                        unsafe {
+                            cell.set_data("parvaz-thumb-path", PathBuf::new());
+                        }
+                    }
                 });
             }
 

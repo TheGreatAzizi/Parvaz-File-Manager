@@ -15,6 +15,7 @@ mod preview;
 mod properties;
 mod sidebar;
 mod theme;
+mod thumbs;
 
 use app::AppState;
 use gtk::gio;
