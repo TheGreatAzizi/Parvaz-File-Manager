@@ -98,6 +98,9 @@ fn build_app_menu() -> gio::Menu {
     edit.append(Some(i18n::tr("select_all")), Some("win.select-all"));
     edit.append(Some(i18n::tr("paste")), Some("win.paste"));
     edit.append(Some(i18n::tr("copy_path")), Some("win.copy-path"));
+    edit.append(Some(i18n::tr("batch_rename")), Some("win.batch-rename"));
+    edit.append(Some(i18n::tr("copy_to")), Some("win.copy-to"));
+    edit.append(Some(i18n::tr("move_to")), Some("win.move-to"));
     menu.append_section(None, &edit);
 
     let sort = gio::Menu::new();
@@ -1239,6 +1242,21 @@ impl AppState {
                 b.rename_selected();
             }
         });
+        self.add_simple("win.batch-rename", |app| {
+            if let Some(b) = app.active_browser() {
+                b.batch_rename();
+            }
+        });
+        self.add_simple("win.copy-to", |app| {
+            if let Some(b) = app.active_browser() {
+                b.copy_to(false);
+            }
+        });
+        self.add_simple("win.move-to", |app| {
+            if let Some(b) = app.active_browser() {
+                b.copy_to(true);
+            }
+        });
         self.add_simple("win.trash", |app| {
             if let Some(b) = app.active_browser() {
                 b.trash_selected();
@@ -1367,6 +1385,9 @@ impl AppState {
         set("win.copy-path", n > 0);
         set("win.duplicate", !trash && n > 0);
         set("win.rename", !trash && n == 1);
+        set("win.batch-rename", !trash && n > 1);
+        set("win.copy-to", !trash && n > 0);
+        set("win.move-to", !trash && n > 0);
         set("win.trash", !trash && n > 0);
         set("win.delete", n > 0);
         set("win.restore", trash && n > 0);

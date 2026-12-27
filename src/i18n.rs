@@ -86,6 +86,14 @@ fn en(key: &str) -> &'static str {
         "copy_path" => "Copy Path",
         "duplicate" => "Duplicate",
         "rename" => "Rename…",
+        "batch_rename" => "Batch Rename…",
+        "batch_rename_title" => "Batch Rename",
+        "batch_rename_action" => "Rename All",
+        "batch_rename_duplicate" => "Two items would end up with the same name.",
+        "copy_to" => "Copy to…",
+        "move_to" => "Move to…",
+        "copy_here" => "Copy here",
+        "move_here" => "Move here",
         "move_to_trash" => "Move to Trash",
         "delete_permanently" => "Delete Permanently…",
         "restore" => "Restore",
@@ -340,6 +348,14 @@ fn fa(key: &str) -> &'static str {
         "copy_path" => "رونوشت مسیر",
         "duplicate" => "تکثیر",
         "rename" => "تغییر نام…",
+        "batch_rename" => "تغییر نام گروهی…",
+        "batch_rename_title" => "تغییر نام گروهی",
+        "batch_rename_action" => "تغییر نام همه",
+        "batch_rename_duplicate" => "دو مورد با نام یکسان نهایی می‌شوند.",
+        "copy_to" => "رونوشت به…",
+        "move_to" => "انتقال به…",
+        "copy_here" => "اینجا رونوشت شود",
+        "move_here" => "اینجا منتقل شود",
         "move_to_trash" => "انتقال به زباله‌دان",
         "delete_permanently" => "حذف همیشگی…",
         "restore" => "بازگردانی",
@@ -643,6 +659,13 @@ pub fn restored(n: usize) -> String {
     match lang() {
         Lang::En => if n == 1 { "Restored 1 item".into() } else { format!("Restored {n} items") },
         Lang::Fa => format!("{n} مورد بازگردانده شد"),
+    }
+}
+
+pub fn renamed(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "Renamed 1 item".into() } else { format!("Renamed {n} items") },
+        Lang::Fa => format!("{n} مورد تغییر نام یافت"),
     }
 }
 

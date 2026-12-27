@@ -26,6 +26,8 @@ pub enum Job {
     DeleteTrash { uris: Vec<String> },
     /// (trash URI, destination path) pairs.
     Restore { items: Vec<(String, PathBuf)> },
+    /// (old, new) pairs; renames within the same folder.
+    Rename { pairs: Vec<(PathBuf, PathBuf)> },
     EmptyTrash,
 }
 
@@ -246,6 +248,7 @@ fn outcome_for(name: &str, ok_count: usize, errors: Vec<String>) -> OpOutcome {
         "trash" => i18n::trashed(ok_count),
         "delete" => i18n::deleted(ok_count),
         "restore" => i18n::restored(ok_count),
+        "rename" => i18n::renamed(ok_count),
         "empty" => i18n::empty_trash_done(),
         _ => String::new(),
     };
@@ -352,6 +355,30 @@ fn execute(job: &Job, tx: &mpsc::Sender<Poke>, cancel: &AtomicBool) -> OpOutcome
                 }
             }
             outcome_for("move", ok_count, errors)
+        }
+        Job::Rename { pairs } => {
+            let total = pairs.len() as u64;
+            let mut done = 0u64;
+            for (src, dst) in pairs {
+                if cancel.load(AtomicOrdering::Relaxed) {
+                    return cancelled_outcome();
+                }
+                let label = src
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                emit(tx, done, total, &label);
+                // The caller has already checked that no destination exists.
+                let mut cb = |_: u64| {};
+                match move_item(src, dst, false, cancel, &mut cb) {
+                    Ok(()) => ok_count += 1,
+                    Err(Fail::Cancelled) => return cancelled_outcome(),
+                    Err(Fail::Msg(m)) => errors.push(format!("{label}: {m}")),
+                }
+                done += 1;
+                emit(tx, done, total, &label);
+            }
+            outcome_for("rename", ok_count, errors)
         }
         Job::Trash { paths } => {
             let total = paths.len() as u64;

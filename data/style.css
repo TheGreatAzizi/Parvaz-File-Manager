@@ -705,6 +705,24 @@ window.parvaz-preferences entry > text {
   color: @parvaz_card_fg;
 }
 
+/* ----- Batch rename window ----------------------------------------------- */
+
+window.parvaz-rename-window {
+  background-color: @parvaz_bg;
+  color: @parvaz_fg;
+}
+
+window.parvaz-rename-window headerbar {
+  background-color: @parvaz_headerbar_bg;
+  color: @parvaz_headerbar_fg;
+  box-shadow: none;
+  border-bottom: 1px solid @parvaz_border;
+}
+
+.parvaz-rename-old {
+  color: @parvaz_muted;
+}
+
 /* ----- Properties window ------------------------------------------------- */
 
 window.parvaz-properties-window {

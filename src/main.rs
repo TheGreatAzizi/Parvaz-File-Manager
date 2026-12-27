@@ -2,6 +2,7 @@
 //! Parvaz — a fast, modern GTK4/libadwaita file manager.
 
 mod app;
+mod batchrename;
 mod browser;
 mod config;
 mod devices;

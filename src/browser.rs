@@ -2584,6 +2584,14 @@ impl Browser {
         section.append(Some(i18n::tr("duplicate")), Some("win.duplicate"));
         menu.append_section(None, &section);
 
+        if n > 1 {
+            menu.append(Some(i18n::tr("batch_rename")), Some("win.batch-rename"));
+        }
+        let section = gio::Menu::new();
+        section.append(Some(i18n::tr("copy_to")), Some("win.copy-to"));
+        section.append(Some(i18n::tr("move_to")), Some("win.move-to"));
+        menu.append_section(None, &section);
+
         let section = gio::Menu::new();
         if n == 1 {
             section.append(Some(i18n::tr("rename")), Some("win.rename"));
@@ -2914,6 +2922,186 @@ impl Browser {
             first_dest,
             |_| {},
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Batch rename, copy / move to folder
+// ---------------------------------------------------------------------------
+
+impl Browser {
+    /// Open the batch rename window for the current multi-selection.
+    pub fn batch_rename(self: &Rc<Self>) {
+        if self.is_trash() {
+            return;
+        }
+        let sel = self.selected();
+        if sel.len() < 2 {
+            return;
+        }
+        let Some(app) = self.app.upgrade() else { return };
+        let items: Vec<(PathBuf, String)> = sel
+            .iter()
+            .map(|d| (d.path.clone(), d.name.clone()))
+            .collect();
+        let weak_app = Rc::downgrade(&app);
+        let on_apply = Rc::new(move |pairs: Vec<(PathBuf, PathBuf)>| {
+            let Some(app) = weak_app.upgrade() else { return };
+            let select = pairs.first().map(|p| p.1.clone());
+            run_app_job(
+                &app,
+                bare_label(i18n::tr("batch_rename")),
+                Job::Rename { pairs },
+                select,
+                |_| {},
+            );
+        });
+        crate::batchrename::show(&app.window, &items, on_apply);
+    }
+
+    /// Ask for a destination folder, then copy or move the selection there.
+    pub fn copy_to(self: &Rc<Self>, move_it: bool) {
+        if self.is_trash() {
+            return;
+        }
+        let sel = self.selected();
+        if sel.is_empty() {
+            return;
+        }
+        let sources: Vec<PathBuf> = sel.iter().map(|d| d.path.clone()).collect();
+        let Some(app) = self.app.upgrade() else { return };
+        let dialog = gtk::FileDialog::new();
+        dialog.set_title(i18n::tr(if move_it { "move_to" } else { "copy_to" }));
+        dialog.set_modal(true);
+        dialog.set_accept_label(Some(i18n::tr(if move_it {
+            "move_here"
+        } else {
+            "copy_here"
+        })));
+        if let Some(dir) = self.current_dir() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(&dir)));
+        }
+        let weak_browser = Rc::downgrade(self);
+        dialog.select_folder(
+            Some(&app.window),
+            None::<&gio::Cancellable>,
+            move |res| {
+                let Ok(file) = res else { return };
+                let Some(dest) = file.path() else { return };
+                let Some(b) = weak_browser.upgrade() else { return };
+                b.launch_copy_or_move(sources.clone(), dest, move_it);
+            },
+        );
+    }
+
+    /// Plan destinations for `sources` inside `dest_dir` and run the copy or
+    /// move job, asking about name collisions first.
+    fn launch_copy_or_move(
+        self: &Rc<Self>,
+        sources: Vec<PathBuf>,
+        dest_dir: PathBuf,
+        move_it: bool,
+    ) {
+        let Some(app) = self.app.upgrade() else { return };
+        // Refuse to move a folder into itself or a descendant.
+        for src in &sources {
+            let is_dir = std::fs::symlink_metadata(src)
+                .map(|m| m.file_type().is_dir())
+                .unwrap_or(false);
+            if is_dir && dest_dir.starts_with(src) {
+                app.toast(i18n::tr("copy_into_self"));
+                return;
+            }
+        }
+
+        let mut reserved: Vec<PathBuf> = Vec::new();
+        // (source, destination, is_conflict)
+        let mut planned: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
+        let mut first_dest: Option<PathBuf> = None;
+
+        for src in &sources {
+            let Some(name) = src.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                continue;
+            };
+            let is_dir = std::fs::symlink_metadata(src)
+                .map(|m| m.file_type().is_dir())
+                .unwrap_or(false);
+            let same_dir = src.parent() == Some(dest_dir.as_path());
+            if move_it && same_dir {
+                // Moving into the same folder is a no-op.
+                continue;
+            }
+            let target = dest_dir.join(&name);
+            let exists = path_lexists(&target);
+            let (dest, conflict) = if !exists {
+                if reserved.contains(&target) {
+                    let alt = unique_target_name(&dest_dir, &name, is_dir, &reserved);
+                    (dest_dir.join(alt), false)
+                } else {
+                    (target, false)
+                }
+            } else if !move_it && same_dir {
+                // Copying onto itself in the same folder: pick a fresh name.
+                let alt = unique_target_name(&dest_dir, &name, is_dir, &reserved);
+                (dest_dir.join(alt), false)
+            } else {
+                (target, true)
+            };
+            reserved.push(dest.clone());
+            if !conflict && first_dest.is_none() {
+                first_dest = Some(dest.clone());
+            }
+            planned.push((src.clone(), dest, conflict));
+        }
+
+        if planned.is_empty() {
+            return;
+        }
+        let conflicts = planned.iter().filter(|p| p.2).count();
+        if conflicts == 0 {
+            let pairs: Vec<(PathBuf, PathBuf)> = planned
+                .into_iter()
+                .map(|(s, d, _)| (s, d))
+                .collect();
+            launch_paste(&app, move_it, pairs, first_dest);
+            return;
+        }
+
+        let dialog = adw::MessageDialog::new(
+            Some(&app.window),
+            Some(i18n::tr("conflict_title")),
+            Some(&i18n::conflict_body(conflicts)),
+        );
+        dialog.add_response("cancel", i18n::tr("cancel"));
+        dialog.add_response("skip", i18n::tr("skip_existing"));
+        dialog.add_response("replace", i18n::tr("replace"));
+        dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("skip"));
+        dialog.set_close_response("cancel");
+
+        let weak_app = Rc::downgrade(&app);
+        dialog.choose(None::<&gio::Cancellable>, move |response| {
+            let Some(app) = weak_app.upgrade() else { return };
+            if response != "skip" && response != "replace" {
+                return;
+            }
+            let replace = response == "replace";
+            let mut pairs: Vec<(PathBuf, PathBuf)> = Vec::new();
+            let mut first = first_dest.clone();
+            for (src, dest, conflict) in planned {
+                if conflict && !replace {
+                    continue;
+                }
+                if first.is_none() {
+                    first = Some(dest.clone());
+                }
+                pairs.push((src, dest));
+            }
+            if pairs.is_empty() {
+                return;
+            }
+            launch_paste(&app, move_it, pairs, first);
+        });
     }
 }
 
