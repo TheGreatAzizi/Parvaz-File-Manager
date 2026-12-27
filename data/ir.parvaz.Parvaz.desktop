@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Parvaz
+Name[fa]=پرواز
+GenericName=File Manager
+GenericName[fa]=پرونده‌مدیر
+Comment=A fast, modern file manager for Wayland
+Comment[fa]=پرونده‌مدیر مدرن و سریع برای وی‌لند
+Exec=parvaz %U
+Icon=parvaz
+Terminal=false
+Categories=Utility;FileTools;FileManager;
+MimeType=inode/directory;application/x-gnome-app-info;
+Keywords=file;manager;files;folder;پرونده;پوشه;
+StartupNotify=true
+StartupWMClass=ir.parvaz.Parvaz
+DBusActivatable=false

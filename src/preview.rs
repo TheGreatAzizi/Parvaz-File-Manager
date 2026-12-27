@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Right-hand preview pane: image preview, text preview and metadata.
+
+use crate::i18n;
+use crate::model::{self, FileData};
+use gtk::gdk;
+use gtk::gio;
+use gtk::prelude::*;
+use std::fs;
+use std::io::Read;
+
+pub struct Preview {
+    pub widget: gtk::Box,
+    title: gtk::Label,
+    stack: gtk::Stack,
+    msg_icon: gtk::Image,
+    msg_label: gtk::Label,
+    icon: gtk::Image,
+    picture: gtk::Picture,
+    text_scroll: gtk::ScrolledWindow,
+    text_label: gtk::Label,
+    meta: gtk::Label,
+}
+
+const MAX_TEXT_PREVIEW: u64 = 96 * 1024;
+const MAX_TEXT_CHARS: usize = 6000;
+
+impl Preview {
+    pub fn new() -> Self {
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        widget.add_css_class("parvaz-preview");
+        widget.set_width_request(236);
+        widget.set_hexpand(false);
+        widget.set_vexpand(true);
+        widget.set_margin_top(10);
+        widget.set_margin_bottom(10);
+        widget.set_margin_end(10);
+        widget.set_margin_start(0);
+
+        let title = gtk::Label::new(None);
+        title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        title.set_max_width_chars(32);
+        title.add_css_class("parvaz-preview-title");
+
+        // Children of the preview must not report themselves as horizontally
+        // expanding: otherwise the whole preview pane (via GtkBox's expand
+        // propagation) would compete with the file list for extra width.
+        let stack = gtk::Stack::new();
+        stack.set_vexpand(true);
+
+        // "message" page (no selection / multiple selection)
+        let msg_box = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        msg_box.set_valign(gtk::Align::Center);
+        msg_box.set_halign(gtk::Align::Center);
+        msg_box.set_margin_start(10);
+        msg_box.set_margin_end(10);
+        let msg_icon = gtk::Image::from_icon_name("view-reveal-symbolic");
+        msg_icon.set_pixel_size(44);
+        msg_icon.add_css_class("dim-label");
+        let msg_label = gtk::Label::new(Some(i18n::tr("preview_select")));
+        msg_label.set_wrap(true);
+        msg_label.set_justify(gtk::Justification::Center);
+        msg_label.set_max_width_chars(26);
+        msg_label.add_css_class("dim-label");
+        msg_box.append(&msg_icon);
+        msg_box.append(&msg_label);
+        stack.add_named(&msg_box, Some("message"));
+
+        // "icon" page
+        let icon = gtk::Image::new();
+        icon.set_pixel_size(88);
+        icon.set_halign(gtk::Align::Center);
+        icon.set_valign(gtk::Align::Center);
+        icon.set_vexpand(true);
+        stack.add_named(&icon, Some("icon"));
+
+        // "image" page
+        let picture = gtk::Picture::new();
+        picture.set_content_fit(gtk::ContentFit::Contain);
+        picture.set_can_shrink(true);
+        picture.set_hexpand(false);
+        picture.set_vexpand(true);
+        picture.set_halign(gtk::Align::Fill);
+        picture.set_size_request(-1, 160);
+        stack.add_named(&picture, Some("image"));
+
+        // "text" page
+        let text_label = gtk::Label::new(None);
+        text_label.set_xalign(0.0);
+        text_label.set_yalign(0.0);
+        text_label.set_wrap(true);
+        text_label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        text_label.set_selectable(true);
+        text_label.set_max_width_chars(34);
+        text_label.add_css_class("parvaz-preview-text");
+        let text_scroll = gtk::ScrolledWindow::new();
+        text_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+                text_scroll.set_child(Some(&text_label));
+        text_scroll.set_vexpand(true);
+        text_scroll.set_size_request(-1, 140);
+        text_scroll.add_css_class("parvaz-preview-textbox");
+        stack.add_named(&text_scroll, Some("text"));
+
+        let meta = gtk::Label::new(None);
+        meta.set_xalign(0.0);
+        meta.set_wrap(true);
+        meta.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        meta.set_selectable(true);
+        meta.set_max_width_chars(36);
+        meta.add_css_class("parvaz-preview-meta");
+
+        widget.append(&title);
+        widget.append(&stack);
+        widget.append(&meta);
+
+        let preview = Self {
+            widget,
+            title,
+            stack,
+            msg_icon,
+            msg_label,
+            icon,
+            picture,
+            text_scroll,
+            text_label,
+            meta,
+        };
+        preview.clear();
+        preview
+    }
+
+    pub fn clear(&self) {
+        self.title.set_text("");
+        self.title.set_tooltip_text(None);
+        self.title.set_visible(false);
+        self.msg_icon.set_icon_name(Some("view-reveal-symbolic"));
+        self.msg_label.set_text(i18n::tr("preview_select"));
+        self.meta.set_text("");
+        self.meta.set_visible(false);
+        self.stack.set_visible_child_name("message");
+    }
+
+    pub fn update(&self, selected: &[FileData]) {
+        match selected.len() {
+            0 => self.clear(),
+            1 => self.show_single(&selected[0]),
+            n => {
+                let total: u64 = selected.iter().map(|d| d.size).sum();
+                let has_dir = selected.iter().any(|d| d.is_dir);
+                self.title.set_text("");
+                self.title.set_tooltip_text(None);
+                self.title.set_visible(false);
+                self.msg_icon.set_icon_name(Some("view-grid-symbolic"));
+                let text = if has_dir {
+                    i18n::selected_details(n, &model::format_size(total))
+                } else {
+                    i18n::selected_details(n, &model::format_size(total))
+                };
+                self.msg_label.set_text(&text);
+                self.meta.set_text("");
+                self.meta.set_visible(false);
+                self.stack.set_visible_child_name("message");
+            }
+        }
+    }
+
+    fn show_single(&self, d: &FileData) {
+        self.title.set_text(&d.name);
+        self.title.set_tooltip_text(Some(&d.name));
+        self.title.set_visible(true);
+        self.meta.set_visible(true);
+
+        let mut lines: Vec<String> = Vec::new();
+        lines.push(format!("{}: {}", i18n::tr("preview_kind"), d.type_text));
+        if !d.is_dir || d.is_trash {
+            lines.push(format!("{}: {}", i18n::tr("preview_size"), model::format_size(d.size)));
+        }
+        if d.is_trash {
+            lines.push(format!("{}: {}", i18n::tr("preview_deleted"), model::format_mtime_long(d.mtime)));
+            let orig = d
+                .orig_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .or_else(|| Some(d.location.clone()))
+                .unwrap_or_default();
+            if !orig.is_empty() {
+                lines.push(format!("{}: {}", i18n::tr("preview_original"), orig));
+            }
+        } else {
+            lines.push(format!("{}: {}", i18n::tr("preview_modified"), model::format_mtime_long(d.mtime)));
+            lines.push(format!("{}: {}", i18n::tr("preview_location"), d.path.to_string_lossy()));
+        }
+        if d.is_symlink {
+            if let Ok(target) = fs::read_link(&d.path) {
+                lines.push(format!("{}: {}", i18n::tr("preview_symlink"), target.to_string_lossy()));
+            }
+        }
+
+        // Folders: big icon + item count.
+        if d.is_dir && !d.is_trash {
+            let count = fs::read_dir(&d.path).map(|rd| rd.count()).unwrap_or(0);
+            lines.insert(1, format!("{}: {}", i18n::tr("preview_contains"), i18n::preview_contains(count)));
+            self.set_icon("folder");
+            self.meta.set_text(&lines.join("\n"));
+            return;
+        }
+
+        // Image previews (local files only).
+        if d.thumb_ok && !d.is_trash && d.path.is_file() {
+            if let Ok(texture) = gdk::Texture::from_filename(&d.path) {
+                self.picture.set_paintable(Some(&texture));
+                self.stack.set_visible_child_name("image");
+                self.meta.set_text(&lines.join("\n"));
+                return;
+            }
+        }
+
+        // Text previews.
+        if !d.is_dir && !d.is_trash && is_text_like(&d.mime) {
+            if let Some((text, truncated)) = read_text_preview(&d.path) {
+                self.text_label.set_text(&text);
+                self.stack.set_visible_child_name("text");
+                let _ = self.text_scroll;
+                if truncated {
+                    lines.push(format!("({})", i18n::tr("preview_truncated")));
+                }
+                self.meta.set_text(&lines.join("\n"));
+                return;
+            }
+        }
+
+        // Generic fallback: big themed icon.
+        let icon_name = if d.is_trash {
+            d.mime_icon_fallback()
+        } else {
+            d.icon_name.clone()
+        };
+        self.set_icon(&icon_name);
+        if !d.is_dir && !d.is_trash && !is_text_like(&d.mime) {
+            lines.push(i18n::tr("preview_binary").to_string());
+        }
+        self.meta.set_text(&lines.join("\n"));
+    }
+
+    fn set_icon(&self, icon_name: &str) {
+        let icon = gio::ThemedIcon::new(icon_name);
+        self.icon.set_from_gicon(&icon);
+        self.stack.set_visible_child_name("icon");
+    }
+}
+
+trait FileDataExt {
+    fn mime_icon_fallback(&self) -> String;
+}
+
+impl FileDataExt for FileData {
+    fn mime_icon_fallback(&self) -> String {
+        if self.is_dir {
+            "folder".to_string()
+        } else {
+            self.icon_name.clone()
+        }
+    }
+}
+
+fn is_text_like(mime: &str) -> bool {
+    mime.starts_with("text/")
+        || mime.ends_with("+xml")
+        || mime.ends_with("+json")
+        || matches!(
+            mime,
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/x-javascript"
+                | "application/x-shellscript"
+                | "application/x-python"
+                | "application/x-perl"
+                | "application/toml"
+                | "application/x-yaml"
+                | "application/yaml"
+                | "application/x-desktop"
+                | "application/x-zerosize"
+        )
+}
+
+fn read_text_preview(path: &std::path::Path) -> Option<(String, bool)> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    let read = file.by_ref().take(MAX_TEXT_PREVIEW + 1).read_to_end(&mut buf).ok()?;
+    let truncated_bytes = read > MAX_TEXT_PREVIEW as usize;
+    if truncated_bytes {
+        buf.truncate(MAX_TEXT_PREVIEW as usize);
+    }
+    // Binary heuristic: NUL bytes or many control characters.
+    let sample = &buf[..buf.len().min(4096)];
+    if sample.is_empty() {
+        return None;
+    }
+    let mut control = 0usize;
+    for &b in sample {
+        if b == 0 {
+            return None;
+        }
+        if b < 9 || (13 < b && b < 32) {
+            control += 1;
+        }
+    }
+    if control * 20 > sample.len() {
+        return None;
+    }
+    let mut text = String::from_utf8_lossy(&buf).to_string();
+    // Avoid cutting a UTF-8 sequence in half at the limit.
+    if truncated_bytes {
+        while !text.is_empty() && text.as_bytes().last().is_some_and(|b| b & 0xC0 == 0x80) {
+            text.pop();
+        }
+    }
+    let truncated_chars = text.chars().count() > MAX_TEXT_CHARS;
+    if truncated_chars {
+        text = text.chars().take(MAX_TEXT_CHARS).collect();
+    }
+    Some((text, truncated_bytes || truncated_chars))
+}

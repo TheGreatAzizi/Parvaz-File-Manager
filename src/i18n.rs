@@ -1,0 +1,769 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Tiny bilingual (English / Persian) text catalogue.
+//!
+//! The language is chosen once at startup from `PARVAZ_LANG` (en/fa) or the
+//! system locale (`LANG` / `LC_ALL`). File manager UI strings go through
+//! [`tr`] so the whole app can be flipped to Persian with proper RTL layout.
+
+use std::sync::OnceLock;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    En,
+    Fa,
+}
+
+static LANG: OnceLock<Lang> = OnceLock::new();
+
+pub fn init() -> Lang {
+    let env_override = std::env::var("PARVAZ_LANG").ok().filter(|s| !s.is_empty());
+    let lang = match env_override {
+        Some(v) => {
+            let v = v.to_lowercase();
+            if v.starts_with("fa") { Lang::Fa } else { Lang::En }
+        }
+        None => match crate::config::Config::stored_language().as_deref() {
+            Some("fa") => Lang::Fa,
+            Some("en") => Lang::En,
+            _ => system_locale_lang(),
+        },
+    };
+    let _ = LANG.set(lang);
+    lang
+}
+
+fn system_locale_lang() -> Lang {
+    let val = std::env::var("LC_ALL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("LC_MESSAGES").ok().filter(|s| !s.is_empty()))
+        .or_else(|| std::env::var("LANG").ok());
+    match val {
+        Some(v) if v.to_lowercase().starts_with("fa") => Lang::Fa,
+        _ => Lang::En,
+    }
+}
+
+pub fn lang() -> Lang {
+    *LANG.get().unwrap_or(&Lang::En)
+}
+
+pub fn is_rtl() -> bool {
+    lang() == Lang::Fa
+}
+
+/// Look up a UI string. Unknown keys fall back to English and then to the key.
+pub fn tr(key: &'static str) -> &'static str {
+    match lang() {
+        Lang::En => en(key),
+        Lang::Fa => {
+            let fa = fa(key);
+            if fa.is_empty() { en(key) } else { fa }
+        }
+    }
+}
+
+fn en(key: &str) -> &'static str {
+    match key {
+        // sidebar / places
+        "places" => "Places",
+        "devices" => "Devices",
+        "home" => "Home",
+        "desktop" => "Desktop",
+        "documents" => "Documents",
+        "downloads" => "Downloads",
+        "pictures" => "Pictures",
+        "music" => "Music",
+        "videos" => "Videos",
+        "trash" => "Trash",
+        // actions / menus
+        "open" => "Open",
+        "open_new_tab" => "Open in New Tab",
+        "open_terminal" => "Open Terminal Here",
+        "copy" => "Copy",
+        "cut" => "Cut",
+        "paste" => "Paste",
+        "copy_path" => "Copy Path",
+        "duplicate" => "Duplicate",
+        "rename" => "Rename…",
+        "move_to_trash" => "Move to Trash",
+        "delete_permanently" => "Delete Permanently…",
+        "restore" => "Restore",
+        "empty_trash" => "Empty Trash…",
+        "new_folder" => "New Folder…",
+        "new_file" => "New File…",
+        "new_tab" => "New Tab",
+        "close_tab" => "Close Tab",
+        "reopen_tab" => "Reopen Closed Tab",
+        "toggle_hidden" => "Show Hidden Files",
+        "hide_hidden" => "Hide Hidden Files",
+        "toggle_preview" => "Toggle Preview Pane",
+        "view_list" => "List View",
+        "view_grid" => "Icon View",
+        "sort_by" => "Sort By",
+        "sort_name" => "Name",
+        "sort_size" => "Size",
+        "sort_type" => "Type",
+        "sort_modified" => "Modified",
+        "sort_reverse" => "Reverse Sort Order",
+        "refresh" => "Refresh",
+        "select_all" => "Select All",
+        "shortcuts" => "Keyboard Shortcuts",
+        "about" => "About Parvaz",
+        "back" => "Back",
+        "forward" => "Forward",
+        "up" => "Parent Folder",
+        "sidebar_toggle" => "Sidebar",
+        // toolbar / search
+        "search" => "Search",
+        "search_placeholder" => "Filter this folder…",
+        "search_results_placeholder" => "Search in subfolders…",
+        "subfolders" => "Subfolders",
+        "location_placeholder" => "Enter path or ~/…",
+        "view_switch_to_grid" => "Switch to icon view",
+        "view_switch_to_list" => "Switch to list view",
+        "clear_search" => "Clear search",
+        // columns
+        "col_name" => "Name",
+        "col_size" => "Size",
+        "col_type" => "Type",
+        "col_original" => "Original location",
+        "col_modified" => "Modified",
+        // empty / loading states
+        "empty_folder" => "This folder is empty",
+        "empty_folder_body" => "Create a new folder or paste files here.",
+        "no_results" => "No matching files",
+        "no_results_body" => "Try a different search term.",
+        "loading" => "Loading…",
+        "loading_failed" => "Could not open this location",
+        "trash_empty" => "Trash is empty",
+        "trash_empty_body" => "Deleted files will appear here.",
+        // preview
+        "preview_title" => "Preview",
+        "preview_select" => "Select a file to see its preview",
+        "preview_folder_hint" => "Folder",
+        "preview_kind" => "Kind",
+        "preview_size" => "Size",
+        "preview_modified" => "Modified",
+        "preview_deleted" => "Deleted",
+        "preview_location" => "Location",
+        "preview_original" => "Original location",
+        "preview_contains" => "Contains",
+        "preview_symlink" => "Link target",
+        "preview_truncated" => "Preview truncated",
+        "preview_binary" => "No preview available",
+        // dialogs
+        "rename_title" => "Rename",
+        "rename_body" => "Enter a new name for the selected item:",
+        "new_folder_title" => "New Folder",
+        "new_folder_body" => "Enter a name for the new folder:",
+        "new_file_title" => "New File",
+        "new_file_body" => "Enter a name for the new file:",
+        "rename_action" => "Rename",
+        "create" => "Create",
+        "cancel" => "Cancel",
+        "ok" => "OK",
+        "invalid_name" => "That name isn’t valid.",
+        "name_exists" => "An item with that name already exists.",
+        "rename_failed" => "Could not rename the item",
+        "trash_confirm_title" => "Move to Trash?",
+        "delete_confirm_title" => "Delete Permanently?",
+        "empty_trash_title" => "Empty Trash?",
+        "delete_confirm_body" => "This will permanently delete the selected items. This cannot be undone.",
+        "empty_trash_body" => "All items in the Trash will be permanently deleted.",
+        "conflict_title" => "Items Already Exist",
+        "skip_existing" => "Skip Existing",
+        "replace" => "Replace",
+        "copy_into_self" => "Cannot copy or move a folder into itself.",
+        "path_copied" => "Path copied",
+        "no_terminal" => "No terminal emulator found. Install kitty or set PARVAZ_TERMINAL.",
+        "subfolders_tooltip" => "Also search inside subfolders",
+        "search_results_tab" => "Search",
+        "trash_title" => "Trash",
+        "error" => "Something went wrong",
+        "operation_failed" => "Operation failed",
+        "clipboard_no_files" => "The clipboard does not contain files.",
+        "file_not_found" => "That path does not exist.",
+        "new_folder_default" => "New Folder",
+        "new_file_default" => "Untitled.txt",
+        "about_comments" => "A fast, modern file manager for Wayland — free software under GNU GPL v3",
+        "about_developer" => "M.M.Azizi",
+        // shortcuts window
+        "shortcuts_title" => "Keyboard Shortcuts",
+        "sc_general" => "General",
+        "sc_navigation" => "Navigation",
+        "sc_files" => "Files",
+        "sc_new_tab_sc" => "New tab",
+        "sc_close_tab_sc" => "Close tab",
+        "sc_reopen_tab_sc" => "Reopen closed tab",
+        "sc_next_tab_sc" => "Next tab",
+        "sc_prev_tab_sc" => "Previous tab",
+        "sc_location_sc" => "Type a location",
+        "sc_search_sc" => "Search / filter",
+        "sc_hidden_sc" => "Show hidden files",
+        "sc_preview_sc" => "Toggle preview pane",
+        "sc_list_sc" => "List view",
+        "sc_grid_sc" => "Icon view",
+        "sc_sidebar_sc" => "Toggle sidebar",
+        "sc_refresh_sc" => "Refresh",
+        "sc_back_sc" => "Go back",
+        "sc_forward_sc" => "Go forward",
+        "sc_up_sc" => "Go to parent folder",
+        "sc_open_sc" => "Open",
+        "sc_open_tab_sc" => "Open in new tab",
+        "sc_terminal_sc" => "Open terminal here",
+        "sc_new_folder_sc" => "New folder",
+        "sc_new_file_sc" => "New file",
+        "sc_rename_sc" => "Rename",
+        "sc_copy_sc" => "Copy",
+        "sc_cut_sc" => "Cut",
+        "sc_paste_sc" => "Paste",
+        "sc_duplicate_sc" => "Duplicate",
+        "sc_copy_path_sc" => "Copy path",
+        "sc_trash_sc" => "Move to Trash",
+        "sc_delete_sc" => "Delete permanently",
+        "sc_select_all_sc" => "Select all",
+        "sc_shortcuts_sc" => "Show this help",
+        "sc_home_sc" => "Go to home folder",
+        "sc_properties_sc" => "Show properties",
+        "sc_settings_sc" => "Open settings",
+        // settings window
+        "preferences" => "Preferences",
+        "pref_general" => "General",
+        "pref_behavior" => "Behavior",
+        "pref_views" => "Views",
+        "pref_appearance" => "Appearance",
+        "pref_theme_group" => "Theme",
+        "pref_theme_source" => "Color palette",
+        "pref_theme_noctalia" => "Follow Noctalia (live)",
+        "pref_theme_dark" => "Built-in dark",
+        "pref_theme_light" => "Built-in light",
+        "pref_theme_desc" => "Follow Noctalia and update colors live when the wallpaper changes.",
+        "pref_language_group" => "Language",
+        "pref_language" => "Interface language",
+        "pref_lang_system" => "System language",
+        "pref_language_desc" => "Changing the language takes effect the next time Parvaz starts.",
+        "pref_lang_restart_toast" => "Language saved — restart Parvaz to apply it.",
+        "pref_show_hidden" => "Show hidden files",
+        "pref_show_hidden_desc" => "Show files and folders whose names begin with a dot.",
+        "pref_folders_first" => "Folders before files",
+        "pref_folders_first_desc" => "Always keep folders at the top of the list, in every sort order.",
+        "pref_single_click" => "Single-click to open",
+        "pref_single_click_desc" => "Open files and folders with a single click instead of a double-click.",
+        "pref_confirm_trash" => "Confirm before moving to Trash",
+        "pref_confirm_trash_desc" => "Ask for confirmation when deleting items with Delete or Move to Trash.",
+        "pref_restore_session" => "Restore tabs on startup",
+        "pref_restore_session_desc" => "Reopen the tabs and folders that were open when Parvaz last closed.",
+        "pref_view_mode" => "View mode",
+        "pref_view_mode_desc" => "Switch every open tab between list and icon view.",
+        "pref_view_list" => "List",
+        "pref_view_grid" => "Icons",
+        "pref_preview_pane" => "Show preview pane",
+        "pref_preview_pane_desc" => "Show file details and content previews beside the file list (F3).",
+        "pref_grid_size" => "Icon view size",
+        "pref_grid_size_desc" => "Size of the icons in icon view.",
+        "pref_grid_small" => "Small",
+        "pref_grid_medium" => "Medium",
+        "pref_grid_large" => "Large",
+        "pref_search_subfolders" => "Search subfolders by default",
+        "pref_search_subfolders_desc" => "Automatically include subfolders when you start searching.",
+        "pref_tools" => "Files & Tools",
+        "pref_terminal_group" => "Terminal",
+        "pref_terminal" => "Terminal command",
+        "pref_terminal_desc" => "Command for Open Terminal Here (leave empty to auto-detect). PARVAZ_TERMINAL overrides it.",
+        "pref_pins_group" => "Sidebar",
+        "pref_clear_pins" => "Clear pinned folders",
+        "pref_clear_pins_desc" => "Remove all folders pinned to the sidebar.",
+        "pref_no_pins" => "No pinned folders",
+        "pref_help_group" => "Help",
+        "pref_shortcuts" => "Keyboard shortcuts",
+        "pref_shortcuts_desc" => "View all keyboard shortcuts (F1).",
+        "pref_about" => "About Parvaz",
+        "pref_about_desc" => "Version, license and credits.",
+        "clear" => "Clear",
+        // pinned folders / properties
+        "pinned" => "Pinned",
+        "pin_sidebar" => "Pin to Sidebar",
+        "unpin_sidebar" => "Remove from Sidebar",
+        "bookmark_added" => "Pinned to sidebar",
+        "bookmark_removed" => "Removed from sidebar",
+        "bookmarks_cleared" => "Pinned folders cleared",
+        "clear_pins_title" => "Clear pinned folders?",
+        "clear_pins_body" => "All pinned folders will be removed from the sidebar. The folders themselves are not affected.",
+        "properties" => "Properties…",
+        "properties_title" => "Properties",
+        "props_name" => "Name",
+        "props_size" => "Size",
+        "props_total_size" => "Total size",
+        "props_total_items" => "Total items",
+        "props_calculating" => "Calculating…",
+        "props_modified" => "Modified",
+        "props_permissions" => "Permissions",
+        "props_location" => "Location",
+        "props_contains" => "Contains",
+        "props_link_target" => "Link target",
+        "trash_confirm_body" => "Move the selected items to Trash?",
+        "go_home" => "Go to Home Folder",
+        // removable devices / partitions
+        "mount" => "Mount",
+        "unmount" => "Unmount",
+        "eject" => "Eject",
+        "open_device" => "Open",
+        "mount_failed" => "Could not mount the device",
+        "unmount_failed" => "Could not unmount the device",
+        "unmounted_toast" => "Device unmounted",
+        "mount_point" => "Mount point",
+        "not_mounted" => "Not mounted — click to mount",
+        "device" => "Device",
+        _ => "",
+    }
+}
+
+fn fa(key: &str) -> &'static str {
+    match key {
+        "places" => "جاها",
+        "devices" => "دستگاه‌ها",
+        "home" => "خانه",
+        "desktop" => "میزکار",
+        "documents" => "مدارک",
+        "downloads" => "دانلودها",
+        "pictures" => "تصاویر",
+        "music" => "موسیقی",
+        "videos" => "ویدیوها",
+        "trash" => "زباله‌دان",
+        "open" => "باز کردن",
+        "open_new_tab" => "باز کردن در زبانهٔ جدید",
+        "open_terminal" => "باز کردن ترمینال اینجا",
+        "copy" => "رونوشت",
+        "cut" => "بریدن",
+        "paste" => "چسباندن",
+        "copy_path" => "رونوشت مسیر",
+        "duplicate" => "تکثیر",
+        "rename" => "تغییر نام…",
+        "move_to_trash" => "انتقال به زباله‌دان",
+        "delete_permanently" => "حذف همیشگی…",
+        "restore" => "بازگردانی",
+        "empty_trash" => "خالی کردن زباله‌دان…",
+        "new_folder" => "پوشهٔ تازه…",
+        "new_file" => "پروندهٔ تازه…",
+        "new_tab" => "زبانهٔ تازه",
+        "close_tab" => "بستن زبانه",
+        "reopen_tab" => "بازکردن زبانهٔ بسته‌شده",
+        "toggle_hidden" => "نمایش پرونده‌های نهان",
+        "hide_hidden" => "پنهان‌کردن پرونده‌های نهان",
+        "toggle_preview" => "نمایش/پنهان‌کردن پیش‌نمایش",
+        "view_list" => "نمای فهرست",
+        "view_grid" => "نمای شمایلی",
+        "sort_by" => "چیدمان بر پایهٔ",
+        "sort_name" => "نام",
+        "sort_size" => "اندازه",
+        "sort_type" => "گونه",
+        "sort_modified" => "تغییر",
+        "sort_reverse" => "وارونه‌کردن ترتیب",
+        "refresh" => "نوسازی",
+        "select_all" => "گزیدن همه",
+        "shortcuts" => "کلیدهای میان‌بر",
+        "about" => "دربارهٔ پرواز",
+        "back" => "بازگشت",
+        "forward" => "پیش‌روی",
+        "up" => "پوشهٔ بالاتر",
+        "sidebar_toggle" => "کناربرگ",
+        "search" => "جستجو",
+        "search_placeholder" => "پالایش این پوشه…",
+        "search_results_placeholder" => "جستجو در زیرپوشه‌ها…",
+        "subfolders" => "زیرپوشه‌ها",
+        "location_placeholder" => "نشانی یا ‎~/…‎ را بنویسید",
+        "view_switch_to_grid" => "رفتن به نمای شمایلی",
+        "view_switch_to_list" => "رفتن به نمای فهرست",
+        "clear_search" => "پاک‌کردن جستجو",
+        "col_name" => "نام",
+        "col_size" => "اندازه",
+        "col_type" => "گونه",
+        "col_original" => "جایگاه اصلی",
+        "col_modified" => "تغییر",
+        "empty_folder" => "این پوشه خالی است",
+        "empty_folder_body" => "پوشهٔ تازه بسازید یا پرونده‌ای اینجا بچسبانید.",
+        "no_results" => "پروندهٔ هم‌خوانی پیدا نشد",
+        "no_results_body" => "واژهٔ دیگری را بیازمایید.",
+        "loading" => "بارگذاری…",
+        "loading_failed" => "گشودن این جا ممکن نشد",
+        "trash_empty" => "زباله‌دان خالی است",
+        "trash_empty_body" => "پرونده‌های حذف‌شده اینجا پدیدار خواهند شد.",
+        "preview_title" => "پیش‌نمایش",
+        "preview_select" => "برای دیدن پیش‌نمایش، پرونده‌ای را بگزینید",
+        "preview_folder_hint" => "پوشه",
+        "preview_kind" => "گونه",
+        "preview_size" => "اندازه",
+        "preview_modified" => "تغییر",
+        "preview_deleted" => "حذف",
+        "preview_location" => "جایگاه",
+        "preview_original" => "جایگاه اصلی",
+        "preview_contains" => "دربردارنده",
+        "preview_symlink" => "هدف پیوند",
+        "preview_truncated" => "پیش‌نمایش کوتاه شد",
+        "preview_binary" => "پیش‌نمایشی در دسترس نیست",
+        "rename_title" => "تغییر نام",
+        "rename_body" => "نام تازه را برای مورد گزیده‌شده بنویسید:",
+        "new_folder_title" => "پوشهٔ تازه",
+        "new_folder_body" => "نامی برای پوشهٔ تازه بنویسید:",
+        "new_file_title" => "پروندهٔ تازه",
+        "new_file_body" => "نامی برای پروندهٔ تازه بنویسید:",
+        "rename_action" => "تغییر نام",
+        "create" => "ساختن",
+        "cancel" => "بی‌خیال",
+        "ok" => "باشه",
+        "invalid_name" => "این نام پذیرفتنی نیست.",
+        "name_exists" => "موردی با این نام از پیش هست.",
+        "rename_failed" => "تغییر نام انجام نشد",
+        "trash_confirm_title" => "انتقال به زباله‌دان؟",
+        "delete_confirm_title" => "حذف همیشگی؟",
+        "empty_trash_title" => "خالی‌کردن زباله‌دان؟",
+        "delete_confirm_body" => "این کار موارد گزیده‌شده را برای همیشه پاک می‌کند و بازگشتی ندارد.",
+        "empty_trash_body" => "همهٔ موارد زباله‌دان برای همیشه پاک خواهند شد.",
+        "conflict_title" => "موارد از پیش موجودند",
+        "skip_existing" => "نادیده‌گرفتن موجودها",
+        "replace" => "جایگزینی",
+        "copy_into_self" => "پوشه را نمی‌توان درون خودش رونوشت یا جابه‌جا کرد.",
+        "path_copied" => "نشانی رونوشت شد",
+        "no_terminal" => "ترمینالی پیدا نشد. kitty را نصب کنید یا PARVAZ_TERMINAL را تنظیم کنید.",
+        "subfolders_tooltip" => "جستجو در زیرپوشه‌ها هم انجام شود",
+        "search_results_tab" => "جستجو",
+        "trash_title" => "زباله‌دان",
+        "error" => "خطایی رخ داد",
+        "operation_failed" => "انجام کار ممکن نشد",
+        "clipboard_no_files" => "در حافظه چیزی جز پرونده نیست.",
+        "file_not_found" => "چنین نشانی‌ای وجود ندارد.",
+        "new_folder_default" => "پوشهٔ تازه",
+        "new_file_default" => "بی‌نام.txt",
+        "about_comments" => "پرونده‌گردان تندرو و امروزی برای وایلند — نرم‌افزار آزاد زیر پروانهٔ GNU GPL v3",
+        "about_developer" => "M.M.Azizi",
+        "shortcuts_title" => "کلیدهای میان‌بر",
+        "sc_general" => "همگانی",
+        "sc_navigation" => "جابه‌جایی",
+        "sc_files" => "پرونده‌ها",
+        "sc_new_tab_sc" => "زبانهٔ تازه",
+        "sc_close_tab_sc" => "بستن زبانه",
+        "sc_reopen_tab_sc" => "بازکردن زبانهٔ بسته‌شده",
+        "sc_next_tab_sc" => "زبانهٔ بعدی",
+        "sc_prev_tab_sc" => "زبانهٔ پیشین",
+        "sc_location_sc" => "نوشتن نشانی",
+        "sc_search_sc" => "جستجو / پالایش",
+        "sc_hidden_sc" => "نمایش پرونده‌های نهان",
+        "sc_preview_sc" => "نمایش/پنهان‌کردن پیش‌نمایش",
+        "sc_list_sc" => "نمای فهرست",
+        "sc_grid_sc" => "نمای شمایلی",
+        "sc_sidebar_sc" => "کناربرگ",
+        "sc_refresh_sc" => "نوسازی",
+        "sc_back_sc" => "بازگشت",
+        "sc_forward_sc" => "پیش‌روی",
+        "sc_up_sc" => "پوشهٔ بالاتر",
+        "sc_open_sc" => "باز کردن",
+        "sc_open_tab_sc" => "باز کردن در زبانهٔ تازه",
+        "sc_terminal_sc" => "ترمینال اینجا",
+        "sc_new_folder_sc" => "پوشهٔ تازه",
+        "sc_new_file_sc" => "پروندهٔ تازه",
+        "sc_rename_sc" => "تغییر نام",
+        "sc_copy_sc" => "رونوشت",
+        "sc_cut_sc" => "بریدن",
+        "sc_paste_sc" => "چسباندن",
+        "sc_duplicate_sc" => "تکثیر",
+        "sc_copy_path_sc" => "رونوشت مسیر",
+        "sc_trash_sc" => "انتقال به زباله‌دان",
+        "sc_delete_sc" => "حذف همیشگی",
+        "sc_select_all_sc" => "گزیدن همه",
+        "sc_shortcuts_sc" => "نمایش این راهنما",
+        "sc_home_sc" => "رفتن به پوشهٔ خانه",
+        "sc_properties_sc" => "نمایش ویژگی‌ها",
+        "sc_settings_sc" => "باز کردن تنظیمات",
+        "preferences" => "تنظیمات",
+        "pref_general" => "عمومی",
+        "pref_behavior" => "رفتار",
+        "pref_views" => "نماها",
+        "pref_appearance" => "ظاهر",
+        "pref_theme_group" => "پوسته",
+        "pref_theme_source" => "پوستهٔ رنگ",
+        "pref_theme_noctalia" => "هم‌گام با Noctalia (زنده)",
+        "pref_theme_dark" => "تیرهٔ درون‌ساخت",
+        "pref_theme_light" => "روشن درون‌ساخت",
+        "pref_theme_desc" => "هم‌گام با Noctalia؛ با تغییر پس‌زمینه، رنگ‌ها بی‌درنگ به‌روز می‌شوند.",
+        "pref_language_group" => "زبان",
+        "pref_language" => "زبان رابط",
+        "pref_lang_system" => "زبان سیستم",
+        "pref_language_desc" => "تغییر زبان با اجرای بعدی پرواز اعمال می‌شود.",
+        "pref_lang_restart_toast" => "زبان ذخیره شد — برای اعمال، پرواز را دوباره اجرا کنید.",
+        "pref_show_hidden" => "نمایش پرونده‌های نهان",
+        "pref_show_hidden_desc" => "پرونده‌ها و پوشه‌هایی که نامشان با نقطه آغاز می‌شود نمایش داده شوند.",
+        "pref_folders_first" => "پوشه‌ها پیش از پرونده‌ها",
+        "pref_folders_first_desc" => "پوشه‌ها همیشه در بالای فهرست بمانند، در هر ترتیب.",
+        "pref_single_click" => "باز کردن با یک کلیک",
+        "pref_single_click_desc" => "پرونده‌ها و پوشه‌ها با یک کلیک باز شوند، نه دو کلیک.",
+        "pref_confirm_trash" => "تأیید پیش از انتقال به زباله‌دان",
+        "pref_confirm_trash_desc" => "هنگام حذف با Delete یا انتقال به زباله‌دان، تأیید بگیر.",
+        "pref_restore_session" => "بازگرداندن زبانه‌ها هنگام اجرا",
+        "pref_restore_session_desc" => "زبانه‌ها و پوشه‌هایی که هنگام بستن پرواز باز بودند دوباره باز شوند.",
+        "pref_view_mode" => "حالت نما",
+        "pref_view_mode_desc" => "همهٔ زبانه‌های باز میان نمای فهرست و شمایلی جابه‌جا شوند.",
+        "pref_view_list" => "فهرست",
+        "pref_view_grid" => "شمایلی",
+        "pref_preview_pane" => "نمایش پیش‌نمایش",
+        "pref_preview_pane_desc" => "جزئیات و پیش‌نمایش محتوای پرونده کنار فهرست نمایش داده شود (F3).",
+        "pref_grid_size" => "اندازهٔ نمای شمایلی",
+        "pref_grid_size_desc" => "اندازهٔ شمایل‌ها در نمای شمایلی.",
+        "pref_grid_small" => "کوچک",
+        "pref_grid_medium" => "متوسط",
+        "pref_grid_large" => "بزرگ",
+        "pref_search_subfolders" => "جستجو در زیرپوشه‌ها به‌طور پیش‌فرض",
+        "pref_search_subfolders_desc" => "هنگام آغاز جستجو، زیرپوشه‌ها خودکار در جستجو بیایند.",
+        "pref_tools" => "پرونده‌ها و ابزارها",
+        "pref_terminal_group" => "پایانه",
+        "pref_terminal" => "فرمان پایانه",
+        "pref_terminal_desc" => "فرمان «باز کردن پایانه در اینجا» (خالی = شناسایی خودکار). متغیر PARVAZ_TERMINAL اولویت دارد.",
+        "pref_pins_group" => "کناربرگ",
+        "pref_clear_pins" => "پاک‌کردن پوشه‌های نشان‌شده",
+        "pref_clear_pins_desc" => "همهٔ پوشه‌های نشان‌شده در کناربرگ برداشته شوند.",
+        "pref_no_pins" => "پوشهٔ نشان‌شده‌ای نیست",
+        "pref_help_group" => "راهنما",
+        "pref_shortcuts" => "کلیدهای میان‌بر",
+        "pref_shortcuts_desc" => "دیدن همهٔ کلیدهای میان‌بر (F1).",
+        "pref_about" => "دربارهٔ پرواز",
+        "pref_about_desc" => "نسخه، پروانه و سازندگان.",
+        "clear" => "پاک‌کردن",
+        "pinned" => "نشان‌شده‌ها",
+        "pin_sidebar" => "نشان‌کردن در کناربرگ",
+        "unpin_sidebar" => "برداشتن از کناربرگ",
+        "bookmark_added" => "در کناربرگ نشان شد",
+        "bookmark_removed" => "از کناربرگ برداشته شد",
+        "bookmarks_cleared" => "پوشه‌های نشان‌شده پاک شدند",
+        "clear_pins_title" => "پاک‌کردن پوشه‌های نشان‌شده؟",
+        "clear_pins_body" => "همهٔ پوشه‌های نشان‌شده از کناربرگ برداشته می‌شوند؛ به خود پوشه‌ها آسیبی نمی‌رسد.",
+        "properties" => "ویژگی‌ها…",
+        "properties_title" => "ویژگی‌ها",
+        "props_name" => "نام",
+        "props_size" => "اندازه",
+        "props_total_size" => "اندازهٔ کل",
+        "props_total_items" => "مجموع موارد",
+        "props_calculating" => "در حال محاسبه…",
+        "props_modified" => "تغییر",
+        "props_permissions" => "مجوزها",
+        "props_location" => "جایگاه",
+        "props_contains" => "دربردارنده",
+        "props_link_target" => "هدف پیوند",
+        "trash_confirm_body" => "موارد گزیده‌شده به زباله‌دان منتقل شوند؟",
+        "go_home" => "رفتن به پوشهٔ خانه",
+        // removable devices / partitions
+        "mount" => "اتصال",
+        "unmount" => "قطع اتصال",
+        "eject" => "خارج کردن",
+        "open_device" => "باز کردن",
+        "mount_failed" => "اتصال دستگاه ممکن نشد",
+        "unmount_failed" => "قطع اتصال دستگاه ممکن نشد",
+        "unmounted_toast" => "اتصال دستگاه قطع شد",
+        "mount_point" => "نقطهٔ اتصال",
+        "not_mounted" => "متصل نیست — برای اتصال کلیک کنید",
+        "device" => "دستگاه",
+        _ => "",
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic phrases
+// ---------------------------------------------------------------------------
+
+pub fn n_items(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "1 item".into() } else { format!("{n} items") },
+        Lang::Fa => format!("{n} مورد"),
+    }
+}
+
+pub fn n_selected(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "1 selected".into() } else { format!("{n} selected") },
+        Lang::Fa => format!("{n} گزیده"),
+    }
+}
+
+pub fn n_in_folder(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "1 item".into() } else { format!("{n} items") },
+        Lang::Fa => format!("{n} مورد"),
+    }
+}
+
+pub fn n_results(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "1 result".into() } else { format!("{n} results") },
+        Lang::Fa => format!("{n} نتیجه"),
+    }
+}
+
+pub fn free_space(text: &str) -> String {
+    match lang() {
+        Lang::En => format!("{text} free"),
+        Lang::Fa => format!("{text} آزاد"),
+    }
+}
+
+pub fn selected_details(n: usize, bytes: &str) -> String {
+    match lang() {
+        Lang::En => format!("{n} selected ({bytes})"),
+        Lang::Fa => format!("{n} گزیده ({bytes})"),
+    }
+}
+
+pub fn copied(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "Copied 1 item".into() } else { format!("Copied {n} items") },
+        Lang::Fa => format!("{n} مورد رونوشت شد"),
+    }
+}
+
+pub fn moved(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "Moved 1 item".into() } else { format!("Moved {n} items") },
+        Lang::Fa => format!("{n} مورد جابه‌جا شد"),
+    }
+}
+
+pub fn trashed(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "Moved 1 item to Trash".into() } else { format!("Moved {n} items to Trash") },
+        Lang::Fa => format!("{n} مورد به زباله‌دان رفت"),
+    }
+}
+
+pub fn deleted(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "Deleted 1 item".into() } else { format!("Deleted {n} items") },
+        Lang::Fa => format!("{n} مورد برای همیشه پاک شد"),
+    }
+}
+
+pub fn restored(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "Restored 1 item".into() } else { format!("Restored {n} items") },
+        Lang::Fa => format!("{n} مورد بازگردانده شد"),
+    }
+}
+
+pub fn empty_trash_done() -> String {
+    match lang() {
+        Lang::En => "Trash emptied".into(),
+        Lang::Fa => "زباله‌دان خالی شد".into(),
+    }
+}
+
+pub fn op_cancelled() -> String {
+    match lang() {
+        Lang::En => "Operation cancelled".into(),
+        Lang::Fa => "کار نیمه‌کاره ماند".into(),
+    }
+}
+
+pub fn loading_folder_name() -> &'static str {
+    match lang() {
+        Lang::En => "Loading",
+        Lang::Fa => "بارگذاری",
+    }
+}
+
+pub fn searching_status() -> &'static str {
+    match lang() {
+        Lang::En => "Searching…",
+        Lang::Fa => "جستجو…",
+    }
+}
+
+pub fn preview_contains(n: usize) -> String {
+    match lang() {
+        Lang::En => n_in_folder(n),
+        Lang::Fa => format!("{n} مورد"),
+    }
+}
+
+pub fn trash_count(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "1 item in Trash".into() } else { format!("{n} items in Trash") },
+        Lang::Fa => format!("{n} مورد در زباله‌دان"),
+    }
+}
+
+pub fn window_title(tab_title: &str) -> String {
+    match lang() {
+        Lang::En => format!("{tab_title} — Parvaz"),
+        Lang::Fa => format!("{tab_title} — پرواز"),
+    }
+}
+
+pub fn n_of_m(visible: usize, total: usize) -> String {
+    match lang() {
+        Lang::En => format!("{visible} of {total} items"),
+        Lang::Fa => format!("{visible} از {total} مورد"),
+    }
+}
+
+pub fn search_truncated_note(limit: usize) -> String {
+    match lang() {
+        Lang::En => format!("first {limit} results"),
+        Lang::Fa => format!("{limit} نتیجهٔ نخست"),
+    }
+}
+
+pub fn pinned_count(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "1 folder pinned".into() } else { format!("{n} folders pinned") },
+        Lang::Fa => format!("{n} پوشه نشان‌شده"),
+    }
+}
+
+pub fn folders_files(folders: usize, files: usize) -> String {
+    match lang() {
+        Lang::En => {
+            let f = if folders == 1 { "1 folder".to_string() } else { format!("{folders} folders") };
+            let g = if files == 1 { "1 file".to_string() } else { format!("{files} files") };
+            format!("{f} · {g}")
+        }
+        Lang::Fa => format!("{folders} پوشه · {files} پرونده"),
+    }
+}
+
+pub fn mounting(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Mounting {label}…"),
+        Lang::Fa => format!("در حال اتصال {label}…"),
+    }
+}
+
+pub fn unmounting(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Unmounting {label}…"),
+        Lang::Fa => format!("در حال قطع اتصال {label}…"),
+    }
+}
+
+pub fn device_mounted(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Mounted {label}"),
+        Lang::Fa => format!("«{label}» متصل شد"),
+    }
+}
+
+pub fn mounted_at(path: &str) -> String {
+    match lang() {
+        Lang::En => format!("Mounted at {path}"),
+        Lang::Fa => format!("متصل در {path}"),
+    }
+}
+
+pub fn conflict_body(n: usize) -> String {
+    match lang() {
+        Lang::En => {
+            if n == 1 {
+                "1 item with the same name already exists in the destination. What would you like to do?".into()
+            } else {
+                format!("{n} items with the same name already exist in the destination. What would you like to do?")
+            }
+        }
+        Lang::Fa => format!("{n} مورد با همین نام از پیش در مقصد هست. چه می‌خواهید بکنید؟"),
+    }
+}

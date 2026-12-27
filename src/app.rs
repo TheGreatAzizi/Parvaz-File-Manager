@@ -1,0 +1,1582 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Application state: window, header bar, tabs, sidebar, actions, menus and
+//! system clipboard integration.
+
+use crate::browser::Browser;
+use crate::config::{Config, SortColumn, ViewMode};
+use crate::dialogs;
+use crate::i18n;
+use crate::model::{self, Location, SortState};
+use crate::prefs;
+use crate::sidebar::Sidebar;
+use crate::theme;
+use gtk::gdk;
+use gtk::gio;
+use gtk::glib;
+use gtk::glib::variant::ToVariant;
+use gtk::prelude::*;
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// File-list payload of the system clipboard (GNOME/KDE `x-special` text form).
+#[derive(Clone, Debug)]
+pub struct Clip {
+    pub paths: Vec<PathBuf>,
+    pub cut: bool,
+}
+
+pub struct AppState {
+    pub window: adw::ApplicationWindow,
+    pub header: adw::HeaderBar,
+    pub toast_overlay: adw::ToastOverlay,
+    pub tab_view: adw::TabView,
+    pub tab_bar: adw::TabBar,
+    pub sidebar: Rc<Sidebar>,
+    sidebar_revealer: gtk::Revealer,
+    sidebar_button: gtk::ToggleButton,
+    pub browsers: RefCell<HashMap<usize, Rc<Browser>>>,
+    closed_tabs: RefCell<Vec<Location>>,
+    clip: RefCell<Option<Clip>>,
+    config: RefCell<Config>,
+    pub sort_state: Cell<SortState>,
+    pub view_mode: Cell<ViewMode>,
+    pub show_hidden: Cell<bool>,
+    pub preview_on: Cell<bool>,
+    pub sidebar_on: Cell<bool>,
+    pub folders_first: Cell<bool>,
+    pub single_click: Cell<bool>,
+    pub search_subfolders: Cell<bool>,
+    pub grid_icon_size: Cell<i32>,
+    pub prefs: RefCell<Option<Rc<prefs::Preferences>>>,
+    actions: RefCell<HashMap<&'static str, gio::SimpleAction>>,
+    syncing: Cell<bool>,
+}
+
+pub fn column_key(col: SortColumn) -> &'static str {
+    match col {
+        SortColumn::Name => "name",
+        SortColumn::Size => "size",
+        SortColumn::Type => "type",
+        SortColumn::Modified => "modified",
+    }
+}
+
+pub fn column_from_key(s: &str) -> SortColumn {
+    match s {
+        "size" => SortColumn::Size,
+        "type" => SortColumn::Type,
+        "modified" => SortColumn::Modified,
+        _ => SortColumn::Name,
+    }
+}
+
+pub fn view_key(view: ViewMode) -> &'static str {
+    match view {
+        ViewMode::List => "list",
+        ViewMode::Grid => "grid",
+    }
+}
+
+fn themed_icon(name: &str) -> gio::Icon {
+    gio::ThemedIcon::new(name).upcast()
+}
+
+fn build_app_menu() -> gio::Menu {
+    let menu = gio::Menu::new();
+
+    let file = gio::Menu::new();
+    file.append(Some(i18n::tr("new_tab")), Some("win.new-tab"));
+    file.append(Some(i18n::tr("new_folder")), Some("win.new-folder"));
+    file.append(Some(i18n::tr("new_file")), Some("win.new-file"));
+    menu.append_section(None, &file);
+
+    let edit = gio::Menu::new();
+    edit.append(Some(i18n::tr("select_all")), Some("win.select-all"));
+    edit.append(Some(i18n::tr("paste")), Some("win.paste"));
+    edit.append(Some(i18n::tr("copy_path")), Some("win.copy-path"));
+    menu.append_section(None, &edit);
+
+    let sort = gio::Menu::new();
+    sort.append(Some(i18n::tr("sort_name")), Some("win.sort-column::name"));
+    sort.append(Some(i18n::tr("sort_size")), Some("win.sort-column::size"));
+    sort.append(Some(i18n::tr("sort_type")), Some("win.sort-column::type"));
+    sort.append(Some(i18n::tr("sort_modified")), Some("win.sort-column::modified"));
+    sort.append(Some(i18n::tr("sort_reverse")), Some("win.sort-desc"));
+    menu.append_submenu(Some(i18n::tr("sort_by")), &sort);
+
+    let view = gio::Menu::new();
+    let modes = gio::Menu::new();
+    modes.append(Some(i18n::tr("view_list")), Some("win.view-mode::list"));
+    modes.append(Some(i18n::tr("view_grid")), Some("win.view-mode::grid"));
+    view.append_submenu(Some(i18n::tr("view_toggle")), &modes);
+    view.append(Some(i18n::tr("show_hidden")), Some("win.show-hidden"));
+    view.append(Some(i18n::tr("toggle_preview")), Some("win.preview-pane"));
+    view.append(Some(i18n::tr("sidebar_toggle")), Some("win.sidebar"));
+    menu.append_section(None, &view);
+
+    let extra = gio::Menu::new();
+    extra.append(Some(i18n::tr("refresh")), Some("win.refresh"));
+    extra.append(Some(i18n::tr("open_terminal")), Some("win.open-terminal"));
+    menu.append_section(None, &extra);
+
+    let help = gio::Menu::new();
+    help.append(Some(i18n::tr("preferences")), Some("win.settings"));
+    help.append(Some(i18n::tr("shortcuts")), Some("win.shortcuts"));
+    help.append(Some(i18n::tr("about")), Some("win.about"));
+    menu.append_section(None, &help);
+
+    menu
+}
+
+impl AppState {
+    pub fn new(application: &adw::Application) -> Rc<Self> {
+        let cfg = Config::load();
+        let init_sort = SortState {
+            column: cfg.sort_column,
+            desc: cfg.sort_desc,
+            folders_first: cfg.folders_first,
+        };
+        let init_view = cfg.view;
+        let init_hidden = cfg.show_hidden;
+        let init_preview = cfg.preview;
+        let init_sidebar = cfg.sidebar_visible;
+        let init_folders_first = cfg.folders_first;
+        let init_single_click = cfg.single_click;
+        let init_search_subfolders = cfg.search_subfolders;
+        let init_grid_icon_size = cfg.grid_icon_size;
+        let init_bookmarks = cfg.bookmarks.clone();
+        let win_w = cfg.window_width;
+        let win_h = cfg.window_height;
+
+        let state = Rc::new_cyclic(|weak: &std::rc::Weak<AppState>| {
+            let window = adw::ApplicationWindow::new(application);
+            window.set_default_size(win_w, win_h);
+            window.set_title(Some("Parvaz"));
+            window.add_css_class("parvaz-window");
+
+            // ----- Header bar -------------------------------------------------
+            let header = adw::HeaderBar::new();
+            header.add_css_class("parvaz-headerbar");
+
+            let sidebar_button = gtk::ToggleButton::new();
+            sidebar_button.set_child(Some(&gtk::Image::from_icon_name("sidebar-show-symbolic")));
+            sidebar_button.set_active(init_sidebar);
+            sidebar_button.set_tooltip_text(Some(&format!("{} (F9)", i18n::tr("sidebar_toggle"))));
+            sidebar_button.add_css_class("flat");
+            sidebar_button.add_css_class("parvaz-header-btn");
+
+            let new_tab_btn = gtk::Button::new();
+            new_tab_btn.set_child(Some(&gtk::Image::from_icon_name("tab-new-symbolic")));
+            new_tab_btn.set_tooltip_text(Some(&format!("{} (Ctrl+T)", i18n::tr("new_tab"))));
+            new_tab_btn.add_css_class("flat");
+            new_tab_btn.add_css_class("parvaz-header-btn");
+
+            let menu_button = gtk::MenuButton::new();
+            menu_button.set_icon_name("open-menu-symbolic");
+            menu_button.set_primary(true);
+            menu_button.set_tooltip_text(Some(i18n::tr("main_menu")));
+            menu_button.add_css_class("flat");
+            menu_button.add_css_class("parvaz-header-btn");
+            let app_menu = build_app_menu();
+            menu_button.set_menu_model(Some(&app_menu));
+
+            header.pack_start(&sidebar_button);
+            header.pack_start(&new_tab_btn);
+            header.pack_end(&menu_button);
+
+            // ----- Tabs -------------------------------------------------------
+            let tab_view = adw::TabView::new();
+            tab_view.set_hexpand(true);
+            tab_view.set_vexpand(true);
+            tab_view.set_shortcuts(adw::TabViewShortcuts::NONE);
+
+            let tab_bar = adw::TabBar::new();
+            tab_bar.set_view(Some(&tab_view));
+            tab_bar.set_autohide(true);
+            tab_bar.set_expand_tabs(true);
+            tab_bar.add_css_class("parvaz-tabbar");
+
+            // ----- Sidebar ----------------------------------------------------
+            let sidebar = Sidebar::new(weak.clone(), init_bookmarks);
+            let sidebar_revealer = gtk::Revealer::new();
+            sidebar_revealer.set_transition_type(gtk::RevealerTransitionType::SlideRight);
+            sidebar_revealer.set_transition_duration(180);
+            sidebar_revealer.set_reveal_child(init_sidebar);
+            sidebar_revealer.set_child(Some(&sidebar.widget));
+            sidebar_revealer.set_vexpand(true);
+            sidebar_revealer.set_hexpand(false);
+            sidebar_revealer.set_valign(gtk::Align::Fill);
+
+            let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            body.set_hexpand(true);
+            body.set_vexpand(true);
+            body.append(&sidebar_revealer);
+            body.append(&tab_view);
+
+            // ----- Window chrome ---------------------------------------------
+            let toolbar = adw::ToolbarView::new();
+            toolbar.add_top_bar(&header);
+            toolbar.add_top_bar(&tab_bar);
+            toolbar.set_content(Some(&body));
+
+            let toast_overlay = adw::ToastOverlay::new();
+            toast_overlay.set_child(Some(&toolbar));
+            window.set_content(Some(&toast_overlay));
+
+            // ----- Signals ----------------------------------------------------
+            {
+                let weak = weak.clone();
+                sidebar_button.connect_toggled(move |btn| {
+                    if let Some(app) = weak.upgrade() {
+                        if app.syncing.get() {
+                            return;
+                        }
+                        app.set_sidebar_visible(btn.is_active());
+                    }
+                });
+            }
+            {
+                let weak = weak.clone();
+                new_tab_btn.connect_clicked(move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        let loc = app.new_tab_location();
+                        app.new_tab(loc);
+                    }
+                });
+            }
+            {
+                let weak = weak.clone();
+                tab_view.connect_selected_page_notify(move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        app.on_tab_selected();
+                    }
+                });
+            }
+            {
+                let weak = weak.clone();
+                tab_view.connect_close_page(move |tv, page| {
+                    if let Some(app) = weak.upgrade() {
+                        app.on_close_page(tv, page);
+                    } else {
+                        tv.close_page_finish(page, true);
+                    }
+                    glib::Propagation::Stop
+                });
+            }
+            {
+                let weak = weak.clone();
+                window.connect_close_request(move |win| {
+                    if let Some(app) = weak.upgrade() {
+                        app.save_state(win);
+                    }
+                    glib::Propagation::Proceed
+                });
+            }
+            {
+                let weak = weak.clone();
+                let key = gtk::EventControllerKey::new();
+                key.set_propagation_phase(gtk::PropagationPhase::Capture);
+                key.connect_key_pressed(move |_, keyval, _, state| {
+                    if let Some(app) = weak.upgrade() {
+                        app.on_key_pressed(keyval, state)
+                    } else {
+                        glib::Propagation::Proceed
+                    }
+                });
+                window.add_controller(key);
+            }
+
+            Self {
+                window,
+                header,
+                toast_overlay,
+                tab_view,
+                tab_bar,
+                sidebar,
+                sidebar_revealer,
+                sidebar_button,
+                browsers: RefCell::new(HashMap::new()),
+                closed_tabs: RefCell::new(Vec::new()),
+                clip: RefCell::new(None),
+                config: RefCell::new(cfg),
+                sort_state: Cell::new(init_sort),
+                view_mode: Cell::new(init_view),
+                show_hidden: Cell::new(init_hidden),
+                preview_on: Cell::new(init_preview),
+                sidebar_on: Cell::new(init_sidebar),
+                folders_first: Cell::new(init_folders_first),
+                single_click: Cell::new(init_single_click),
+                search_subfolders: Cell::new(init_search_subfolders),
+                grid_icon_size: Cell::new(init_grid_icon_size),
+                prefs: RefCell::new(None),
+                actions: RefCell::new(HashMap::new()),
+                syncing: Cell::new(false),
+            }
+        });
+
+        state.register_actions();
+        state.sync_action_states();
+        state
+    }
+
+    // ---------------------------------------------------------------------
+    // Startup / tabs
+    // ---------------------------------------------------------------------
+
+    pub fn start(self: &Rc<Self>, initial: Option<&Path>) {
+        // Restore the previous session's tabs unless an explicit path was
+        // passed on the command line.
+        let mut restored = false;
+        if initial.is_none() {
+            let (enabled, saved, active) = {
+                let cfg = self.config.borrow();
+                (cfg.restore_session, cfg.session_tabs.clone(), cfg.session_active)
+            };
+            if enabled && !saved.is_empty() {
+                let mut added = 0u32;
+                let mut target: Option<u32> = None;
+                for (i, raw) in saved.iter().enumerate() {
+                    let loc = if raw == "trash" {
+                        Some(Location::Trash)
+                    } else {
+                        let p = PathBuf::from(raw);
+                        if p.is_dir() {
+                            Some(Location::Local(p))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(loc) = loc {
+                        if i == active {
+                            target = Some(added);
+                        }
+                        self.add_tab(loc, Vec::new());
+                        added += 1;
+                    }
+                }
+                if added > 0 {
+                    let idx = target
+                        .unwrap_or(active as u32)
+                        .min(added - 1);
+                    let page = self.tab_view.nth_page(idx as i32);
+                    self.tab_view.set_selected_page(&page);
+                    restored = true;
+                }
+            }
+        }
+
+        if !restored {
+            let mut select: Vec<PathBuf> = Vec::new();
+            let loc = match initial {
+                Some(p) if p.is_dir() => Location::Local(p.to_path_buf()),
+                Some(p) => {
+                    if p.exists() {
+                        select.push(p.to_path_buf());
+                    }
+                    match p.parent() {
+                        Some(parent) if parent.is_dir() => Location::Local(parent.to_path_buf()),
+                        _ => Location::Local(glib::home_dir()),
+                    }
+                }
+                None => {
+                    let last = self.config.borrow().last_dir.clone();
+                    if last.is_dir() {
+                        Location::Local(last)
+                    } else {
+                        Location::Local(glib::home_dir())
+                    }
+                }
+            };
+            self.add_tab(loc, select);
+        }
+
+        if let Some(display) = gdk::Display::default() {
+            let clipboard = display.clipboard();
+            let weak = Rc::downgrade(self);
+            clipboard.connect_changed(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.refresh_clipboard();
+                }
+            });
+        }
+        self.refresh_clipboard();
+        self.window.present();
+
+        // Keep the compact column layout in sync with the window width.
+        {
+            let weak = Rc::downgrade(self);
+            self.window.connect_realize(move |win| {
+                if let Some(surface) = win.surface() {
+                    let weak = weak.clone();
+                    surface.connect_layout(move |_, _, _| {
+                        if let Some(app) = weak.upgrade() {
+                            app.update_all_compact();
+                        }
+                    });
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+                if let Some(app) = weak.upgrade() {
+                    app.update_all_compact();
+                }
+            });
+        }
+    }
+
+    fn new_tab_location(&self) -> Location {
+        if let Some(b) = self.active_browser() {
+            if let Some(dir) = b.current_dir() {
+                return Location::Local(dir);
+            }
+        }
+        Location::Local(glib::home_dir())
+    }
+
+    pub fn add_tab(self: &Rc<Self>, loc: Location, select: Vec<PathBuf>) -> Rc<Browser> {
+        let browser = Browser::new(self, loc.clone());
+        let page = self.tab_view.append(&browser.root);
+        browser.attach_page(page.clone());
+        page.set_title(&browser.tab_title());
+        page.set_tooltip(&browser.tab_tooltip());
+        page.set_icon(Some(&themed_icon(browser.tab_icon_name())));
+
+        let key = page.as_ptr() as usize;
+        self.browsers.borrow_mut().insert(key, browser.clone());
+        self.tab_view.set_selected_page(&page);
+        browser.set_restore_selection(select);
+        browser.start();
+        self.on_tab_selected();
+        browser
+    }
+
+    pub fn new_tab(self: &Rc<Self>, loc: Location) {
+        self.add_tab(loc, Vec::new());
+    }
+
+    pub fn active_browser(&self) -> Option<Rc<Browser>> {
+        let page = self.tab_view.selected_page()?;
+        let key = page.as_ptr() as usize;
+        self.browsers.borrow().get(&key).cloned()
+    }
+
+    fn on_tab_selected(&self) {
+        if let Some(browser) = self.active_browser() {
+            self.header.set_title_widget(Some(&browser.header));
+            let loc = browser.current_location();
+            self.window
+                .set_title(Some(&i18n::window_title(&browser.tab_title())));
+            self.sidebar.sync(&loc);
+            browser.sync_preview(self.preview_on.get());
+        } else {
+            self.header.set_title_widget(None::<&gtk::Widget>);
+        }
+        self.update_actions();
+    }
+
+    fn on_close_page(&self, tv: &adw::TabView, page: &adw::TabPage) {
+        let key = page.as_ptr() as usize;
+        let removed = self.browsers.borrow_mut().remove(&key);
+        if let Some(browser) = removed {
+            let loc = browser.current_location();
+            let mut closed = self.closed_tabs.borrow_mut();
+            closed.push(loc);
+            if closed.len() > 24 {
+                closed.remove(0);
+            }
+        }
+        tv.close_page_finish(page, true);
+        if self.browsers.borrow().is_empty() {
+            self.window.close();
+        } else {
+            self.on_tab_selected();
+        }
+    }
+
+    /// Called by a browser whenever its current location or tab metadata changes.
+    pub fn on_browser_location_changed(&self, browser: &Browser) {
+        let loc = browser.current_location();
+        if let Some(page) = browser.tab_page() {
+            page.set_title(&browser.tab_title());
+            page.set_tooltip(&browser.tab_tooltip());
+            page.set_icon(Some(&themed_icon(browser.tab_icon_name())));
+        }
+        let is_active = self
+            .active_browser()
+            .map(|active| Rc::as_ptr(&active) == browser as *const Browser)
+            .unwrap_or(false);
+        if is_active {
+            self.window
+                .set_title(Some(&i18n::window_title(&browser.tab_title())));
+            self.sidebar.sync(&loc);
+        }
+        self.update_actions();
+    }
+
+    fn close_active_tab(&self) {
+        if let Some(page) = self.tab_view.selected_page() {
+            self.tab_view.close_page(&page);
+        }
+    }
+
+    fn reopen_tab(self: &Rc<Self>) {
+        let loc = self.closed_tabs.borrow_mut().pop();
+        if let Some(loc) = loc {
+            self.add_tab(loc, Vec::new());
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // App-wide settings (also mirrored as stateful actions)
+    // ---------------------------------------------------------------------
+
+    pub fn set_view_mode(&self, mode: ViewMode) {
+        self.view_mode.set(mode);
+        self.config.borrow_mut().view = mode;
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in list {
+            b.set_view(mode);
+        }
+        self.set_action_state("win.view-mode", &view_key(mode).to_variant());
+        self.persist_config();
+    }
+
+    pub fn toggle_view_mode(&self) {
+        let next = match self.view_mode.get() {
+            ViewMode::List => ViewMode::Grid,
+            ViewMode::Grid => ViewMode::List,
+        };
+        self.set_view_mode(next);
+    }
+
+    pub fn set_sort(&self, sort: SortState) {
+        self.sort_state.set(sort);
+        {
+            let mut cfg = self.config.borrow_mut();
+            cfg.sort_column = sort.column;
+            cfg.sort_desc = sort.desc;
+            cfg.folders_first = sort.folders_first;
+        }
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in list {
+            b.set_sort(sort);
+        }
+        self.set_action_state("win.sort-column", &column_key(sort.column).to_variant());
+        self.set_action_state("win.sort-desc", &sort.desc.to_variant());
+        self.persist_config();
+    }
+
+    pub fn set_show_hidden(&self, on: bool) {
+        self.show_hidden.set(on);
+        self.config.borrow_mut().show_hidden = on;
+        self.set_action_state("win.show-hidden", &on.to_variant());
+        self.refresh_all_browsers();
+        self.persist_config();
+    }
+
+    pub fn set_preview(&self, on: bool) {
+        self.preview_on.set(on);
+        self.config.borrow_mut().preview = on;
+        self.set_action_state("win.preview-pane", &on.to_variant());
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in &list {
+            b.sync_preview(on);
+        }
+        for b in &list {
+            b.update_compact();
+        }
+        self.persist_config();
+    }
+
+    /// Refresh the compact (narrow) column layout of every tab.
+    pub fn update_all_compact(&self) {
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in list {
+            b.update_compact();
+        }
+    }
+
+    pub fn set_sidebar_visible(&self, on: bool) {
+        self.sidebar_on.set(on);
+        self.config.borrow_mut().sidebar_visible = on;
+        self.sidebar_revealer.set_reveal_child(on);
+        self.syncing.set(true);
+        self.sidebar_button.set_active(on);
+        self.syncing.set(false);
+        self.set_action_state("win.sidebar", &on.to_variant());
+        self.update_all_compact();
+        self.persist_config();
+    }
+
+    // ----- Extended preferences (settings window) ------------------------
+
+    /// Save the in-memory config immediately, including the live window size.
+    pub fn persist_config(&self) {
+        let mut cfg = self.config.borrow_mut();
+        let w = self.window.width();
+        let h = self.window.height();
+        if (520..=6000).contains(&w) {
+            cfg.window_width = w;
+        }
+        if (360..=4000).contains(&h) {
+            cfg.window_height = h;
+        }
+        cfg.save();
+    }
+
+    pub fn config_snapshot(&self) -> Config {
+        self.config.borrow().clone()
+    }
+
+    pub fn set_folders_first(&self, on: bool) {
+        self.folders_first.set(on);
+        self.config.borrow_mut().folders_first = on;
+        let cur = self.sort_state.get();
+        self.set_sort(SortState {
+            column: cur.column,
+            desc: cur.desc,
+            folders_first: on,
+        });
+    }
+
+    pub fn set_single_click(&self, on: bool) {
+        self.single_click.set(on);
+        self.config.borrow_mut().single_click = on;
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in list {
+            b.set_single_click(on);
+        }
+        self.persist_config();
+    }
+
+    pub fn set_confirm_trash(&self, on: bool) {
+        self.config.borrow_mut().confirm_trash = on;
+        self.persist_config();
+    }
+
+    pub fn set_restore_session(&self, on: bool) {
+        self.config.borrow_mut().restore_session = on;
+        self.persist_config();
+    }
+
+    pub fn set_grid_icon_size(&self, size: i32) {
+        let size = size.clamp(32, 96);
+        if self.grid_icon_size.replace(size) == size {
+            return;
+        }
+        self.config.borrow_mut().grid_icon_size = size;
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in list {
+            b.reload();
+        }
+        self.persist_config();
+    }
+
+    pub fn set_search_subfolders(&self, on: bool) {
+        self.search_subfolders.set(on);
+        self.config.borrow_mut().search_subfolders = on;
+        self.persist_config();
+    }
+
+    pub fn set_theme_mode(&self, mode: &str) {
+        let theme_mode = theme::ThemeMode::from_pref(mode);
+        self.config.borrow_mut().theme_mode = theme_mode.pref().to_string();
+        theme::set_active_mode(theme_mode);
+        self.persist_config();
+    }
+
+    pub fn set_language_choice(&self, choice: &str) {
+        let value = if choice == "fa" || choice == "en" { choice } else { "system" };
+        self.config.borrow_mut().language = value.to_string();
+        self.persist_config();
+        self.toast(i18n::tr("pref_lang_restart_toast"));
+    }
+
+    pub fn set_terminal_command(&self, cmd: &str) {
+        self.config.borrow_mut().terminal = cmd.trim().to_string();
+        self.persist_config();
+    }
+
+    pub fn is_bookmarked(&self, path: &Path) -> bool {
+        self.config.borrow().bookmarks.iter().any(|p| p == path)
+    }
+
+    pub fn pinned_folders(&self) -> Vec<PathBuf> {
+        self.config.borrow().bookmarks.clone()
+    }
+
+    pub fn add_bookmark(&self, path: PathBuf) {
+        if !path.is_dir() {
+            return;
+        }
+        let added = {
+            let mut cfg = self.config.borrow_mut();
+            if cfg.bookmarks.iter().any(|p| p == &path) {
+                false
+            } else {
+                cfg.bookmarks.push(path);
+                true
+            }
+        };
+        if added {
+            let list = self.config.borrow().bookmarks.clone();
+            self.sidebar.set_bookmarks(list);
+            self.persist_config();
+            self.toast(i18n::tr("bookmark_added"));
+        }
+    }
+
+    pub fn remove_bookmark(&self, path: &Path) {
+        let removed = {
+            let mut cfg = self.config.borrow_mut();
+            let before = cfg.bookmarks.len();
+            cfg.bookmarks.retain(|p| p != path);
+            cfg.bookmarks.len() != before
+        };
+        if removed {
+            let list = self.config.borrow().bookmarks.clone();
+            self.sidebar.set_bookmarks(list);
+            self.persist_config();
+            self.toast(i18n::tr("bookmark_removed"));
+        }
+    }
+
+    pub fn clear_bookmarks(&self) {
+        let had = {
+            let mut cfg = self.config.borrow_mut();
+            let had = !cfg.bookmarks.is_empty();
+            cfg.bookmarks.clear();
+            had
+        };
+        if had {
+            self.sidebar.set_bookmarks(Vec::new());
+            self.persist_config();
+            self.toast(i18n::tr("bookmarks_cleared"));
+        }
+    }
+
+    pub fn refresh_all_browsers(&self) {
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in list {
+            b.reload();
+        }
+    }
+
+    pub fn navigate_active(&self, loc: Location) {
+        if let Some(b) = self.active_browser() {
+            b.navigate(loc, true);
+        }
+    }
+
+    /// A mount disappeared (unmounted, ejected or unplugged). Any tab still
+    /// browsing inside its old mount point is sent back to Home instead of
+    /// being left on a stale I/O error page.
+    pub fn leave_unmounted_mount(&self, root: &Path) {
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        let home = glib::home_dir();
+        for b in list {
+            if let Some(dir) = b.current_dir() {
+                if dir.starts_with(root) {
+                    b.navigate(Location::Local(home.clone()), true);
+                }
+            }
+        }
+    }
+
+    /// Refresh all tabs after a filesystem change made by the user (paste,
+    /// rename, delete, ...). The active tab reloads and selects `select`.
+    pub fn after_fs_change(self: &Rc<Self>, select: Option<PathBuf>) {
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        let active = self.active_browser();
+        let active_ptr = active.as_ref().map(|b| Rc::as_ptr(b));
+        if let Some(b) = &active {
+            b.refresh_with_selection(select);
+        }
+        for b in list {
+            if Some(Rc::as_ptr(&b)) == active_ptr {
+                continue;
+            }
+            b.reload();
+        }
+        self.update_actions();
+    }
+
+    /// Re-apply cut indicators in all tabs after the clipboard changed.
+    pub fn refresh_clip_views(&self) {
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in list {
+            b.rebind_views();
+        }
+    }
+
+    fn save_state(&self, win: &adw::ApplicationWindow) {
+        // Snapshot the open tabs (with their locations) for "restore session".
+        let mut session_tabs: Vec<String> = Vec::new();
+        let mut session_active = 0usize;
+        let selected = self.tab_view.selected_page();
+        let browsers = self.browsers.borrow();
+        let n = self.tab_view.n_pages();
+        for i in 0..n {
+            let page = self.tab_view.nth_page(i);
+            let key = page.as_ptr() as usize;
+            let Some(browser) = browsers.get(&key) else { continue };
+            let raw = match browser.current_location() {
+                Location::Trash => "trash".to_string(),
+                Location::Local(p) => p.to_string_lossy().to_string(),
+            };
+            if selected.as_ref().map(|s| s.as_ptr()) == Some(page.as_ptr()) {
+                session_active = session_tabs.len();
+            }
+            session_tabs.push(raw);
+        }
+        drop(browsers);
+
+        let mut cfg = self.config.borrow_mut();
+        let w = win.width();
+        let h = win.height();
+        if (520..=6000).contains(&w) {
+            cfg.window_width = w;
+        }
+        if (360..=4000).contains(&h) {
+            cfg.window_height = h;
+        }
+        cfg.view = self.view_mode.get();
+        cfg.show_hidden = self.show_hidden.get();
+        cfg.preview = self.preview_on.get();
+        cfg.sidebar_visible = self.sidebar_on.get();
+        let sort = self.sort_state.get();
+        cfg.sort_column = sort.column;
+        cfg.sort_desc = sort.desc;
+        cfg.folders_first = sort.folders_first;
+        cfg.single_click = self.single_click.get();
+        cfg.grid_icon_size = self.grid_icon_size.get();
+        cfg.search_subfolders = self.search_subfolders.get();
+        if !session_tabs.is_empty() {
+            cfg.session_tabs = session_tabs;
+            cfg.session_active = session_active;
+        }
+        if let Some(b) = self.active_browser() {
+            if let Some(dir) = b.current_dir() {
+                cfg.last_dir = dir;
+            }
+        }
+        cfg.save();
+    }
+
+    // ---------------------------------------------------------------------
+    // Toasts / launching external programs
+    // ---------------------------------------------------------------------
+
+    pub fn toast(&self, msg: &str) {
+        if msg.is_empty() {
+            return;
+        }
+        let toast = adw::Toast::new(msg);
+        // AdwToast::set_timeout takes seconds (not milliseconds).
+        toast.set_timeout(if msg.chars().count() > 56 { 5 } else { 3 });
+        self.toast_overlay.add_toast(toast);
+    }
+
+    pub fn launch_path(&self, path: &Path) {
+        let uri = gio::File::for_path(path).uri();
+        if let Err(e) = gio::AppInfo::launch_default_for_uri(&uri, None::<&gio::AppLaunchContext>) {
+            self.toast(&format!("{}: {}", i18n::tr("error"), e));
+        }
+    }
+
+    pub fn open_terminal(&self, dir: &Path) {
+        let dir_str = dir.to_string_lossy().to_string();
+        // PARVAZ_TERMINAL wins, then the command configured in Preferences.
+        let env_term = std::env::var("PARVAZ_TERMINAL").ok();
+        let custom = env_term
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                let t = self.config.borrow().terminal.trim().to_string();
+                if t.is_empty() { None } else { Some(t) }
+            });
+        if let Some(term) = custom {
+            // `{dir}` (or `%d`) is replaced with the current folder; otherwise
+            // the terminal inherits the working directory.
+            let quoted = shell_quote(&dir_str);
+            let cmd = if term.contains("{dir}") {
+                term.replace("{dir}", &quoted)
+            } else if term.contains("%d") {
+                term.replace("%d", &quoted)
+            } else {
+                format!("exec {term}")
+            };
+            match std::process::Command::new("sh")
+                .arg("-c")
+                .arg(cmd)
+                .current_dir(dir)
+                .spawn()
+            {
+                Ok(_) => return,
+                Err(e) => {
+                    self.toast(&format!("{}: {}", i18n::tr("error"), e));
+                    return;
+                }
+            }
+        }
+        let candidates: [(&str, Vec<String>); 7] = [
+            ("kitty", vec!["--directory".into(), dir_str.clone()]),
+            ("alacritty", vec!["--working-directory".into(), dir_str.clone()]),
+            ("foot", vec![format!("--working-directory={dir_str}")]),
+            ("wezterm", vec!["start".into(), "--cwd".into(), dir_str.clone()]),
+            ("konsole", vec!["--workdir".into(), dir_str.clone()]),
+            ("gnome-terminal", vec![format!("--working-directory={dir_str}")]),
+            ("xterm", vec![]),
+        ];
+        for (prog, args) in &candidates {
+            if glib::find_program_in_path(prog).is_some() {
+                match std::process::Command::new(prog)
+                    .args(args)
+                    .current_dir(dir)
+                    .spawn()
+                {
+                    Ok(_) => return,
+                    Err(e) => {
+                        self.toast(&format!("{}: {}", i18n::tr("error"), e));
+                        return;
+                    }
+                }
+            }
+        }
+        self.toast(i18n::tr("no_terminal"));
+    }
+
+    // ---------------------------------------------------------------------
+    // Clipboard
+    // ---------------------------------------------------------------------
+
+    fn refresh_clipboard(self: &Rc<Self>) {
+        let Some(display) = gdk::Display::default() else {
+            return;
+        };
+        let clipboard = display.clipboard();
+        let weak = Rc::downgrade(self);
+        clipboard.read_text_async(None::<&gio::Cancellable>, move |res| {
+            if let Some(app) = weak.upgrade() {
+                let parsed = match res {
+                    Ok(Some(text)) => parse_clip_payload(&text),
+                    _ => None,
+                };
+                *app.clip.borrow_mut() = parsed;
+                app.refresh_clip_views();
+                app.update_actions();
+            }
+        });
+    }
+
+    pub fn set_clip_paths(&self, paths: &[PathBuf], cut: bool) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut payload = String::from(if cut { "cut" } else { "copy" });
+        for p in paths {
+            payload.push('\n');
+            payload.push_str(&gio::File::for_path(p).uri());
+        }
+        *self.clip.borrow_mut() = Some(Clip {
+            paths: paths.to_vec(),
+            cut,
+        });
+        if let Some(display) = gdk::Display::default() {
+            display.clipboard().set_text(&payload);
+        }
+        self.refresh_clip_views();
+        self.update_actions();
+    }
+
+    pub fn copy_text(&self, text: &str) {
+        *self.clip.borrow_mut() = None;
+        if let Some(display) = gdk::Display::default() {
+            display.clipboard().set_text(text);
+        }
+        self.refresh_clip_views();
+        self.update_actions();
+    }
+
+    pub fn clear_clip(&self) {
+        *self.clip.borrow_mut() = None;
+        if let Some(display) = gdk::Display::default() {
+            display.clipboard().set_text("");
+        }
+        self.refresh_clip_views();
+        self.update_actions();
+    }
+
+    pub fn clip(&self) -> Option<Clip> {
+        self.clip.borrow().clone()
+    }
+
+    // ---------------------------------------------------------------------
+    // Actions
+    // ---------------------------------------------------------------------
+
+    fn set_action_state(&self, name: &str, value: &glib::Variant) {
+        if let Some(action) = self.actions.borrow().get(name) {
+            action.set_state(value);
+        }
+    }
+
+    fn sync_action_states(&self) {
+        self.set_action_state("win.show-hidden", &self.show_hidden.get().to_variant());
+        self.set_action_state("win.preview-pane", &self.preview_on.get().to_variant());
+        self.set_action_state("win.sidebar", &self.sidebar_on.get().to_variant());
+        let sort = self.sort_state.get();
+        self.set_action_state("win.sort-column", &column_key(sort.column).to_variant());
+        self.set_action_state("win.sort-desc", &sort.desc.to_variant());
+        self.set_action_state("win.view-mode", &view_key(self.view_mode.get()).to_variant());
+    }
+
+    fn add_simple<F>(self: &Rc<Self>, name: &'static str, f: F)
+    where
+        F: Fn(&Rc<AppState>) + 'static,
+    {
+        let action = gio::SimpleAction::new(register_action_name(name), None);
+        let weak = Rc::downgrade(self);
+        action.connect_activate(move |_, _| {
+            if std::env::var_os("PARVAZ_DEBUG_ACTIONS").is_some() {
+                eprintln!("ACTION {name}");
+            }
+            if let Some(app) = weak.upgrade() {
+                f(&app);
+            }
+        });
+        self.window.add_action(&action);
+        self.actions.borrow_mut().insert(name, action);
+    }
+
+    fn add_bool<F>(self: &Rc<Self>, name: &'static str, initial: bool, apply: F)
+    where
+        F: Fn(&Rc<AppState>, bool) + 'static,
+    {
+        let action = gio::SimpleAction::new_stateful(register_action_name(name), None, &initial.to_variant());
+        let weak = Rc::downgrade(self);
+        action.connect_change_state(move |action, value| {
+            let Some(value) = value.and_then(|v| v.get::<bool>()) else {
+                return;
+            };
+            if std::env::var_os("PARVAZ_DEBUG_ACTIONS").is_some() {
+                eprintln!("ACTION {name} -> {value}");
+            }
+            if let Some(app) = weak.upgrade() {
+                apply(&app, value);
+                action.set_state(&value.to_variant());
+            }
+        });
+        self.window.add_action(&action);
+        self.actions.borrow_mut().insert(name, action);
+    }
+
+    fn add_string<F>(self: &Rc<Self>, name: &'static str, initial: &str, apply: F)
+    where
+        F: Fn(&Rc<AppState>, &str) + 'static,
+    {
+        let action = gio::SimpleAction::new_stateful(
+            register_action_name(name),
+            Some(glib::VariantTy::STRING),
+            &initial.to_variant(),
+        );
+        let weak = Rc::downgrade(self);
+        action.connect_change_state(move |action, value| {
+            let Some(value) = value.and_then(|v| v.str()).map(|s| s.to_string()) else {
+                return;
+            };
+            if std::env::var_os("PARVAZ_DEBUG_ACTIONS").is_some() {
+                eprintln!("ACTION {name} -> {value}");
+            }
+            if let Some(app) = weak.upgrade() {
+                apply(&app, &value);
+                action.set_state(&value.to_variant());
+            }
+        });
+        self.window.add_action(&action);
+        self.actions.borrow_mut().insert(name, action);
+    }
+
+    fn register_actions(self: &Rc<Self>) {
+        // --- tabs ---
+        self.add_simple("win.new-tab", |app| {
+            let loc = app.new_tab_location();
+            app.new_tab(loc);
+        });
+        self.add_simple("win.close-tab", |app| app.close_active_tab());
+        self.add_simple("win.reopen-tab", |app| app.reopen_tab());
+        self.add_simple("win.next-tab", |app| app.cycle_tab(1));
+        self.add_simple("win.prev-tab", |app| app.cycle_tab(-1));
+        self.add_simple("win.quit", |app| app.window.close());
+
+        // --- navigation / view ---
+        self.add_simple("win.location", |app| {
+            if let Some(b) = app.active_browser() {
+                b.start_location_edit(None);
+            }
+        });
+        self.add_simple("win.search", |app| {
+            if let Some(b) = app.active_browser() {
+                b.toggle_search_focus();
+            }
+        });
+        self.add_simple("win.back", |app| {
+            if let Some(b) = app.active_browser() {
+                b.go_back();
+            }
+        });
+        self.add_simple("win.forward", |app| {
+            if let Some(b) = app.active_browser() {
+                b.go_forward();
+            }
+        });
+        self.add_simple("win.up", |app| {
+            if let Some(b) = app.active_browser() {
+                b.go_up();
+            }
+        });
+        self.add_simple("win.refresh", |app| {
+            if let Some(b) = app.active_browser() {
+                b.reload();
+            }
+        });
+        self.add_simple("win.select-all", |app| {
+            if let Some(b) = app.active_browser() {
+                b.select_all();
+            }
+        });
+
+        self.add_bool("win.show-hidden", self.show_hidden.get(), |app, v| {
+            app.set_show_hidden(v)
+        });
+        self.add_bool("win.preview-pane", self.preview_on.get(), |app, v| {
+            app.set_preview(v)
+        });
+        self.add_bool("win.sidebar", self.sidebar_on.get(), |app, v| {
+            app.set_sidebar_visible(v)
+        });
+        self.add_bool("win.sort-desc", self.sort_state.get().desc, |app, v| {
+            let cur = app.sort_state.get();
+            app.set_sort(SortState {
+                column: cur.column,
+                desc: v,
+                folders_first: cur.folders_first,
+            });
+        });
+        self.add_string(
+            "win.sort-column",
+            column_key(self.sort_state.get().column),
+            |app, s| {
+                let cur = app.sort_state.get();
+                app.set_sort(SortState {
+                    column: column_from_key(s),
+                    desc: cur.desc,
+                    folders_first: cur.folders_first,
+                });
+            },
+        );
+        self.add_string("win.view-mode", view_key(self.view_mode.get()), |app, s| {
+            app.set_view_mode(if s == "grid" {
+                ViewMode::Grid
+            } else {
+                ViewMode::List
+            });
+        });
+
+        // --- file operations ---
+        self.add_simple("win.open", |app| {
+            if let Some(b) = app.active_browser() {
+                b.open_selected(false);
+            }
+        });
+        self.add_simple("win.open-tab", |app| {
+            if let Some(b) = app.active_browser() {
+                b.open_selected(true);
+            }
+        });
+        self.add_simple("win.open-terminal", |app| {
+            if let Some(b) = app.active_browser() {
+                if let Some(dir) = b.current_dir() {
+                    app.open_terminal(&dir);
+                }
+            }
+        });
+        self.add_simple("win.copy", |app| {
+            if let Some(b) = app.active_browser() {
+                b.copy_selection(false);
+            }
+        });
+        self.add_simple("win.cut", |app| {
+            if let Some(b) = app.active_browser() {
+                b.copy_selection(true);
+            }
+        });
+        self.add_simple("win.paste", |app| {
+            if let Some(b) = app.active_browser() {
+                b.paste_clipboard();
+            }
+        });
+        self.add_simple("win.copy-path", |app| {
+            if let Some(b) = app.active_browser() {
+                b.copy_paths();
+            }
+        });
+        self.add_simple("win.duplicate", |app| {
+            if let Some(b) = app.active_browser() {
+                b.duplicate_selected();
+            }
+        });
+        self.add_simple("win.rename", |app| {
+            if let Some(b) = app.active_browser() {
+                b.rename_selected();
+            }
+        });
+        self.add_simple("win.trash", |app| {
+            if let Some(b) = app.active_browser() {
+                b.trash_selected();
+            }
+        });
+        self.add_simple("win.delete", |app| {
+            if let Some(b) = app.active_browser() {
+                b.delete_selected();
+            }
+        });
+        self.add_simple("win.restore", |app| {
+            if let Some(b) = app.active_browser() {
+                b.restore_selected();
+            }
+        });
+        self.add_simple("win.empty-trash", |app| {
+            if let Some(b) = app.active_browser() {
+                b.empty_trash();
+            }
+        });
+        self.add_simple("win.new-folder", |app| {
+            if let Some(b) = app.active_browser() {
+                b.new_folder();
+            }
+        });
+        self.add_simple("win.new-file", |app| {
+            if let Some(b) = app.active_browser() {
+                b.new_file();
+            }
+        });
+        self.add_simple("win.properties", |app| {
+            if let Some(b) = app.active_browser() {
+                b.show_properties();
+            }
+        });
+        self.add_simple("win.go-home", |app| {
+            app.navigate_active(Location::Local(glib::home_dir()));
+        });
+
+        // --- help / settings ---
+        self.add_simple("win.settings", |app| {
+            prefs::Preferences::show(app);
+        });
+        self.add_simple("win.shortcuts", |app| {
+            dialogs::show_shortcuts(&app.window);
+        });
+        self.add_simple("win.about", |app| {
+            dialogs::show_about(&app.window);
+        });
+    }
+
+    fn cycle_tab(&self, delta: i32) {
+        let n = self.tab_view.n_pages();
+        if n <= 1 {
+            return;
+        }
+        let cur = self
+            .tab_view
+            .selected_page()
+            .map(|p| self.tab_view.page_position(&p))
+            .unwrap_or(0);
+        let next = (cur + delta).rem_euclid(n);
+        let page = self.tab_view.nth_page(next);
+        self.tab_view.set_selected_page(&page);
+    }
+
+    /// Enable/disable menu entries and shortcuts depending on the active tab.
+    pub fn update_actions(&self) {
+        let Some(b) = self.active_browser() else {
+            for (name, action) in self.actions.borrow().iter() {
+                match *name {
+                    "win.new-tab"
+                    | "win.close-tab"
+                    | "win.quit"
+                    | "win.settings"
+                    | "win.shortcuts"
+                    | "win.about" => {}
+                    _ => action.set_enabled(false),
+                }
+            }
+            return;
+        };
+        let trash = b.is_trash();
+        let n = b.selected().len();
+        let visible = b.visible_count();
+        let has_clip = self.clip.borrow().is_some();
+        let has_closed = !self.closed_tabs.borrow().is_empty();
+
+        let actions = self.actions.borrow();
+        let set = |name: &str, on: bool| {
+            if let Some(a) = actions.get(name) {
+                a.set_enabled(on);
+            }
+        };
+        set("win.new-tab", true);
+        set("win.close-tab", true);
+        set("win.reopen-tab", has_closed);
+        set("win.next-tab", true);
+        set("win.prev-tab", true);
+        set("win.quit", true);
+        set("win.location", true);
+        set("win.search", true);
+        set("win.back", b.can_go_back());
+        set("win.forward", b.can_go_forward());
+        set("win.up", !trash);
+        set("win.refresh", true);
+        set("win.select-all", visible > 0);
+        set("win.show-hidden", true);
+        set("win.preview-pane", true);
+        set("win.sidebar", true);
+        set("win.sort-desc", true);
+        set("win.sort-column", true);
+        set("win.view-mode", true);
+        set("win.properties", n > 0);
+        set("win.go-home", true);
+        set("win.settings", true);
+        set("win.shortcuts", true);
+        set("win.about", true);
+
+        set("win.open", !trash && n > 0);
+        set("win.open-tab", !trash && n > 0);
+        set("win.open-terminal", !trash);
+        set("win.copy", !trash && n > 0);
+        set("win.cut", !trash && n > 0);
+        set("win.paste", !trash && has_clip);
+        set("win.copy-path", n > 0);
+        set("win.duplicate", !trash && n > 0);
+        set("win.rename", !trash && n == 1);
+        set("win.trash", !trash && n > 0);
+        set("win.delete", n > 0);
+        set("win.restore", trash && n > 0);
+        set("win.empty-trash", trash);
+        set("win.new-folder", !trash);
+        set("win.new-file", !trash);
+    }
+
+    // ---------------------------------------------------------------------
+    // Keyboard handling (type-ahead, Enter, Escape)
+    // ---------------------------------------------------------------------
+
+    fn on_key_pressed(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let mut editable = false;
+        let mut cur = focus;
+        while let Some(w) = cur {
+            if w.is_mapped() && (w.is::<gtk::Editable>() || w.is::<gtk::Text>()) {
+                editable = true;
+                break;
+            }
+            cur = w.parent();
+        }
+        if editable {
+            return glib::Propagation::Proceed;
+        }
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let alt = state.contains(gdk::ModifierType::ALT_MASK);
+        let sup = state.contains(gdk::ModifierType::SUPER_MASK);
+
+        if keyval == gdk::Key::Escape {
+            if let Some(b) = self.active_browser() {
+                if b.handle_escape() {
+                    return glib::Propagation::Stop;
+                }
+            }
+            return glib::Propagation::Proceed;
+        }
+
+        if keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter {
+            if !alt && !sup {
+                if let Some(b) = self.active_browser() {
+                    b.open_selected(ctrl);
+                }
+                return glib::Propagation::Stop;
+            }
+        }
+
+        if ctrl || alt || sup {
+            return glib::Propagation::Proceed;
+        }
+
+        if let Some(ch) = keyval.to_unicode() {
+            if ch.is_control() || ch == ' ' {
+                return glib::Propagation::Proceed;
+            }
+            if ch == '/' {
+                if let Some(b) = self.active_browser() {
+                    b.start_location_edit(Some("/"));
+                }
+                return glib::Propagation::Stop;
+            }
+            if ch == '~' {
+                if let Some(b) = self.active_browser() {
+                    b.start_location_edit(Some("~/"));
+                }
+                return glib::Propagation::Stop;
+            }
+            if let Some(b) = self.active_browser() {
+                b.type_ahead(ch);
+                return glib::Propagation::Stop;
+            }
+        }
+        glib::Propagation::Proceed
+    }
+}
+
+/// GtkApplicationWindow exposes its own actions under the "win." prefix, so
+/// actions must be registered under their bare name.
+fn register_action_name(name: &'static str) -> &'static str {
+    name.strip_prefix("win.").unwrap_or(name)
+}
+
+/// Quote a string for POSIX `sh`.
+fn shell_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Parse GNOME/KDE style clipboard text (`copy`/`cut` followed by file URIs).
+pub fn parse_clip_payload(text: &str) -> Option<Clip> {
+    let mut lines = text.lines().map(|l| l.trim()).filter(|l| !l.is_empty());
+    let first = lines.next()?;
+    let (cut, first_is_header) = if first.eq_ignore_ascii_case("cut") {
+        (true, true)
+    } else if first.eq_ignore_ascii_case("copy") {
+        (false, true)
+    } else {
+        (false, false)
+    };
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut consider = |line: &str| {
+        if let Some(path) = uri_to_path(line) {
+            if path.exists() && !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    };
+    if first_is_header {
+        for l in lines {
+            consider(l);
+        }
+    } else {
+        consider(first);
+        for l in lines {
+            consider(l);
+        }
+    }
+    if paths.is_empty() {
+        None
+    } else {
+        Some(Clip { paths, cut })
+    }
+}
+
+fn uri_to_path(line: &str) -> Option<PathBuf> {
+    if line.starts_with("file://") {
+        gio::File::for_uri(line).path()
+    } else {
+        None
+    }
+}
+
+/// Helper used by main to open a path given on the command line.
+pub fn resolve_initial_arg(arg: &str) -> PathBuf {
+    let p = model::expand_tilde(arg);
+    if p.is_absolute() {
+        p
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&p))
+            .unwrap_or(p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_payload_parsing() {
+        let dir = std::env::temp_dir().join(format!("parvaz-test-clip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("hello world.txt");
+        let b = dir.join("سلام.txt");
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let uri_a = gio::File::for_path(&a).uri();
+        let uri_b = gio::File::for_path(&b).uri();
+
+        let text = format!("copy\n{uri_a}\n{uri_b}\n");
+        let clip = parse_clip_payload(&text).expect("copy payload parses");
+        assert!(!clip.cut);
+        assert_eq!(clip.paths, vec![a.clone(), b.clone()]);
+
+        let text = format!("cut\n{uri_a}\n{uri_a}\nfile:///definitely/missing\n");
+        let clip = parse_clip_payload(&text).expect("cut payload parses");
+        assert!(clip.cut);
+        assert_eq!(clip.paths, vec![a.clone()]);
+
+        // bare URI list without a header is treated as a copy
+        let clip = parse_clip_payload(&uri_a).expect("plain uri parses");
+        assert!(!clip.cut);
+        assert_eq!(clip.paths, vec![a.clone()]);
+
+        assert!(parse_clip_payload("just some text").is_none());
+        assert!(parse_clip_payload("").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn initial_arg_and_tilde_resolution() {
+        assert_eq!(model::expand_tilde("~"), glib::home_dir());
+        assert_eq!(model::expand_tilde("~/Documents"), glib::home_dir().join("Documents"));
+        assert!(resolve_initial_arg("~/Documents").is_absolute());
+        assert_eq!(resolve_initial_arg("/tmp"), PathBuf::from("/tmp"));
+        let rel = resolve_initial_arg("some/relative/path");
+        assert!(rel.is_absolute());
+        assert!(rel.ends_with("some/relative/path"));
+    }
+
+    #[test]
+    fn action_key_mapping() {
+        assert_eq!(column_key(SortColumn::Name), "name");
+        assert_eq!(column_key(SortColumn::Size), "size");
+        assert_eq!(column_key(SortColumn::Type), "type");
+        assert_eq!(column_key(SortColumn::Modified), "modified");
+        assert_eq!(column_from_key("size"), SortColumn::Size);
+        assert_eq!(column_from_key("bogus"), SortColumn::Name);
+        assert_eq!(view_key(ViewMode::List), "list");
+        assert_eq!(view_key(ViewMode::Grid), "grid");
+    }
+}

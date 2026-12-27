@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Shared sidebar: pinned folders, places, Trash and devices/partitions.
+//!
+//! Devices combine GIO volumes/mounts (phones via MTP, USB sticks, external
+//! drives, network shares) with UDisks2 block devices (partitions). Unmounted
+//! volumes are listed too and are mounted on click.
+
+use crate::app::AppState;
+use crate::devices::{self, BlockDevice, Device};
+use crate::i18n;
+use crate::model::{self, Location};
+use gtk::gdk;
+use gtk::gio;
+use gtk::glib;
+use gtk::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::sync::mpsc;
+use std::time::Duration;
+
+#[derive(Clone)]
+enum Target {
+    Path(PathBuf),
+    Trash,
+    Device(Device),
+}
+
+struct ItemInfo {
+    label: String,
+    icon: gio::Icon,
+    target: Target,
+    tooltip: String,
+}
+
+enum Entry {
+    Heading(String),
+    Separator,
+    Item(ItemInfo),
+}
+
+pub struct Sidebar {
+    pub widget: gtk::ScrolledWindow,
+    list: gtk::ListBox,
+    entries: RefCell<Vec<Entry>>,
+    targets: RefCell<Vec<Option<Target>>>,
+    bookmarks: RefCell<Vec<PathBuf>>,
+    blocks: RefCell<Vec<BlockDevice>>,
+    block_fetching: Cell<bool>,
+    block_loaded: Cell<bool>,
+    rebuild_pending: Cell<bool>,
+    syncing: Cell<bool>,
+    app: Weak<AppState>,
+    _monitor: gio::VolumeMonitor,
+    _udisks: RefCell<Option<gio::DBusConnection>>,
+}
+
+impl Sidebar {
+    pub fn new(app: Weak<AppState>, bookmarks: Vec<PathBuf>) -> Rc<Self> {
+        let widget = gtk::ScrolledWindow::new();
+        widget.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        widget.set_width_request(192);
+        widget.set_vexpand(true);
+        widget.set_hexpand(false);
+        widget.add_css_class("parvaz-sidebar");
+
+        let list = gtk::ListBox::new();
+        list.set_selection_mode(gtk::SelectionMode::Single);
+        list.add_css_class("navigation-sidebar");
+        list.set_valign(gtk::Align::Start);
+        widget.set_child(Some(&list));
+
+        let monitor = gio::VolumeMonitor::get();
+
+        let sidebar = Rc::new_cyclic(|weak_self: &Weak<Sidebar>| {
+            let w = weak_self.clone();
+            let app_for_rows = app.clone();
+            list.connect_row_activated(move |list, row| {
+                let Some(sb) = w.upgrade() else { return };
+                if sb.syncing.get() {
+                    return;
+                }
+                let idx = row.index() as usize;
+                let target = sb.targets.borrow().get(idx).cloned().flatten();
+                let Some(target) = target else { return };
+                match target {
+                    Target::Path(p) => {
+                        if let Some(app) = app_for_rows.upgrade() {
+                            app.navigate_active(Location::Local(p));
+                        }
+                    }
+                    Target::Trash => {
+                        if let Some(app) = app_for_rows.upgrade() {
+                            app.navigate_active(Location::Trash);
+                        }
+                    }
+                    Target::Device(dev) => {
+                        if let Some(app) = app_for_rows.upgrade() {
+                            devices::activate_device(&app, &dev);
+                        }
+                    }
+                }
+                let _ = list;
+            });
+
+            // GIO volume monitor: mounts, unmounted volumes (phones, USB
+            // sticks, external drives), drives appearing/disappearing.
+            macro_rules! watch {
+                ($connect:ident) => {{
+                    let app_m = app.clone();
+                    monitor.$connect(move |_, _| {
+                        if let Some(a) = app_m.upgrade() {
+                            Sidebar::schedule_rebuild(&a.sidebar);
+                        }
+                    });
+                }};
+            }
+            watch!(connect_mount_added);
+            watch!(connect_mount_changed);
+            watch!(connect_volume_added);
+            watch!(connect_volume_removed);
+            watch!(connect_volume_changed);
+            watch!(connect_drive_connected);
+            watch!(connect_drive_disconnected);
+            watch!(connect_drive_changed);
+            // A removed mount (unmount button, phone unplugged) must also pull
+            // any tab still browsing inside it back to Home.
+            {
+                let app_m = app.clone();
+                monitor.connect_mount_removed(move |_, mount| {
+                    if let Some(a) = app_m.upgrade() {
+                        if let Some(root) = mount.root().path() {
+                            a.leave_unmounted_mount(&root);
+                        }
+                        Sidebar::schedule_rebuild(&a.sidebar);
+                    }
+                });
+            }
+
+            // UDisks2 object-manager signals (partitions added/removed/mounted).
+            let udisks_conn = devices::watch_udisks(app.clone());
+
+            Self {
+                widget,
+                list,
+                entries: RefCell::new(Vec::new()),
+                targets: RefCell::new(Vec::new()),
+                bookmarks: RefCell::new(bookmarks),
+                blocks: RefCell::new(Vec::new()),
+                block_fetching: Cell::new(false),
+                block_loaded: Cell::new(false),
+                rebuild_pending: Cell::new(false),
+                syncing: Cell::new(false),
+                app,
+                _monitor: monitor,
+                _udisks: RefCell::new(udisks_conn),
+            }
+        });
+        sidebar.rebuild();
+        sidebar
+    }
+
+    /// Replace the folders pinned to the sidebar and redraw the list.
+    pub fn set_bookmarks(&self, bookmarks: Vec<PathBuf>) {
+        *self.bookmarks.borrow_mut() = bookmarks;
+        self.render();
+    }
+
+    /// Coalesce bursts of device signals into a single rebuild.
+    pub fn schedule_rebuild(self: &Rc<Self>) {
+        if self.rebuild_pending.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(120), move || {
+            if let Some(sb) = weak.upgrade() {
+                sb.rebuild_pending.set(false);
+                sb.rebuild();
+            }
+        });
+    }
+
+    /// Redraw from the current GIO state and refresh UDisks2 partitions in
+    /// the background.
+    pub fn rebuild(self: &Rc<Self>) {
+        self.render();
+        self.refresh_blocks();
+    }
+
+    fn refresh_blocks(self: &Rc<Self>) {
+        if self.block_fetching.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let (tx, rx) = mpsc::channel::<Vec<BlockDevice>>();
+        std::thread::spawn(move || {
+            let _ = tx.send(devices::fetch_udisks_blocks());
+        });
+        // Never poll forever if the worker gets stuck on a dead system bus.
+        let started = std::time::Instant::now();
+        glib::timeout_add_local(Duration::from_millis(30), move || match rx.try_recv() {
+            Ok(blocks) => {
+                if let Some(sb) = weak.upgrade() {
+                    sb.block_fetching.set(false);
+                    sb.block_loaded.set(true);
+                    let changed = *sb.blocks.borrow() != blocks;
+                    if changed {
+                        *sb.blocks.borrow_mut() = blocks;
+                        sb.render();
+                    }
+                }
+                glib::ControlFlow::Break
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                if started.elapsed() > Duration::from_secs(8) {
+                    if let Some(sb) = weak.upgrade() {
+                        sb.block_fetching.set(false);
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                if weak.upgrade().is_some() {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                if let Some(sb) = weak.upgrade() {
+                    sb.block_fetching.set(false);
+                }
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    fn place(label_key: &'static str, icon: &str, path: Option<PathBuf>) -> Option<Entry> {
+        let path = path?;
+        if !path.is_dir() {
+            return None;
+        }
+        let tooltip = path.to_string_lossy().to_string();
+        Some(Entry::Item(ItemInfo {
+            label: i18n::tr(label_key).to_string(),
+            icon: gio::ThemedIcon::new(icon).upcast(),
+            target: Target::Path(path),
+            tooltip,
+        }))
+    }
+
+    /// Redraw the ListBox from the cached state (no async work started).
+    fn render(&self) {
+        let mut entries: Vec<Entry> = Vec::new();
+
+        // Folders pinned by the user (settings window / context menu).
+        let pinned: Vec<PathBuf> = self
+            .bookmarks
+            .borrow()
+            .iter()
+            .filter(|p| p.is_dir())
+            .cloned()
+            .collect();
+        if !pinned.is_empty() {
+            entries.push(Entry::Heading(i18n::tr("pinned").to_string()));
+            for path in pinned {
+                let label = model::display_path(&path);
+                let tooltip = path.to_string_lossy().to_string();
+                entries.push(Entry::Item(ItemInfo {
+                    label,
+                    icon: gio::ThemedIcon::new("folder-symbolic").upcast(),
+                    target: Target::Path(path),
+                    tooltip,
+                }));
+            }
+        }
+
+        entries.push(Entry::Heading(i18n::tr("places").to_string()));
+        let home = glib::home_dir();
+        let special = |dir: glib::UserDirectory| glib::user_special_dir(dir);
+
+        if let Some(e) = Self::place("home", "user-home-symbolic", Some(home)) {
+            entries.push(e);
+        }
+        if let Some(e) = Self::place("desktop", "user-desktop-symbolic", special(glib::UserDirectory::Desktop)) {
+            entries.push(e);
+        }
+        if let Some(e) = Self::place("documents", "folder-documents-symbolic", special(glib::UserDirectory::Documents)) {
+            entries.push(e);
+        }
+        if let Some(e) = Self::place("downloads", "folder-download-symbolic", special(glib::UserDirectory::Downloads)) {
+            entries.push(e);
+        }
+        if let Some(e) = Self::place("pictures", "folder-pictures-symbolic", special(glib::UserDirectory::Pictures)) {
+            entries.push(e);
+        }
+        if let Some(e) = Self::place("music", "folder-music-symbolic", special(glib::UserDirectory::Music)) {
+            entries.push(e);
+        }
+        if let Some(e) = Self::place("videos", "folder-videos-symbolic", special(glib::UserDirectory::Videos)) {
+            entries.push(e);
+        }
+        entries.push(Entry::Item(ItemInfo {
+            label: i18n::tr("trash").to_string(),
+            icon: gio::ThemedIcon::new("user-trash-symbolic").upcast(),
+            target: Target::Trash,
+            tooltip: i18n::tr("trash").to_string(),
+        }));
+
+        // Mounted + unmounted volumes/phones (GIO) and partitions (UDisks2).
+        let devs = devices::list_devices(&self.blocks.borrow());
+        if !devs.is_empty() {
+            entries.push(Entry::Separator);
+            entries.push(Entry::Heading(i18n::tr("devices").to_string()));
+            for dev in devs {
+                entries.push(Entry::Item(ItemInfo {
+                    label: dev.label.clone(),
+                    icon: dev.icon.clone(),
+                    tooltip: dev.tooltip.clone(),
+                    target: Target::Device(dev),
+                }));
+            }
+        }
+
+        // Rebuild the ListBox.
+        while let Some(child) = self.list.first_child() {
+            self.list.remove(&child);
+        }
+        let mut targets: Vec<Option<Target>> = Vec::new();
+        for entry in &entries {
+            let row = gtk::ListBoxRow::new();
+            match entry {
+                Entry::Heading(text) => {
+                    row.add_css_class("parvaz-sidebar-heading");
+                    row.set_activatable(false);
+                    row.set_selectable(false);
+                    row.set_focusable(false);
+                    let label = gtk::Label::new(Some(text));
+                    label.set_xalign(0.0);
+                    label.add_css_class("heading");
+                    label.add_css_class("dim-label");
+                    label.set_margin_top(12);
+                    label.set_margin_bottom(4);
+                    label.set_margin_start(12);
+                    label.set_margin_end(12);
+                    row.set_child(Some(&label));
+                    targets.push(None);
+                }
+                Entry::Separator => {
+                    row.add_css_class("parvaz-sidebar-separator");
+                    row.set_activatable(false);
+                    row.set_selectable(false);
+                    row.set_focusable(false);
+                    let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+                    sep.set_margin_top(8);
+                    sep.set_margin_bottom(8);
+                    sep.set_margin_start(10);
+                    sep.set_margin_end(10);
+                    row.set_child(Some(&sep));
+                    targets.push(None);
+                }
+                Entry::Item(info) => {
+                    row.add_css_class("parvaz-sidebar-item");
+                    row.set_activatable(true);
+                    row.set_selectable(true);
+                    let bx = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                    bx.set_margin_top(4);
+                    bx.set_margin_bottom(4);
+                    bx.set_margin_start(8);
+                    bx.set_margin_end(8);
+                    let image = gtk::Image::from_gicon(&info.icon);
+                    image.set_pixel_size(16);
+                    image.set_valign(gtk::Align::Center);
+                    let label = gtk::Label::new(Some(&info.label));
+                    label.set_xalign(0.0);
+                    label.set_hexpand(true);
+                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    bx.append(&image);
+                    bx.append(&label);
+                    row.set_child(Some(&bx));
+                    row.set_tooltip_text(Some(&info.tooltip));
+
+                    if let Target::Device(dev) = &info.target {
+                        row.add_css_class("parvaz-sidebar-device");
+                        if dev.is_mounted() {
+                            row.add_css_class("parvaz-device-mounted");
+                        } else {
+                            row.add_css_class("parvaz-device-unmounted");
+                        }
+                        // Right click: open / mount / unmount.
+                        let gesture = gtk::GestureClick::new();
+                        gesture.set_button(gdk::BUTTON_SECONDARY);
+                        let app_w = self.app.clone();
+                        let dev_c = dev.clone();
+                        let row_c = row.clone();
+                        gesture.connect_pressed(move |_, _n, x, y| {
+                            devices::show_device_menu(&row_c, &dev_c, &app_w, x, y);
+                        });
+                        row.add_controller(gesture);
+                    }
+                    targets.push(Some(info.target.clone()));
+                }
+            }
+            self.list.append(&row);
+        }
+
+        *self.entries.borrow_mut() = entries;
+        *self.targets.borrow_mut() = targets;
+
+        if let Some(app) = self.app.upgrade() {
+            if let Some(browser) = app.active_browser() {
+                let loc = browser.current_location();
+                self.sync(&loc);
+            }
+        }
+    }
+
+    pub fn sync(&self, location: &Location) {
+        self.syncing.set(true);
+        let targets = self.targets.borrow();
+        let mut selected = false;
+        for (idx, target) in targets.iter().enumerate() {
+            let matches = match (target, location) {
+                (Some(Target::Path(p)), Location::Local(loc)) => p == loc,
+                (Some(Target::Device(dev)), Location::Local(loc)) => {
+                    dev.mount_path.as_deref() == Some(loc.as_path())
+                }
+                (Some(Target::Trash), Location::Trash) => true,
+                _ => false,
+            };
+            if matches {
+                if let Some(row) = self.list.row_at_index(idx as i32) {
+                    self.list.select_row(Some(&row));
+                    selected = true;
+                }
+                break;
+            }
+        }
+        if !selected {
+            self.list.unselect_all();
+        }
+        drop(targets);
+        self.syncing.set(false);
+    }
+
+    /// True once the background UDisks2 query has completed at least once.
+    #[allow(dead_code)]
+    pub fn blocks_loaded(&self) -> bool {
+        self.block_loaded.get()
+    }
+}

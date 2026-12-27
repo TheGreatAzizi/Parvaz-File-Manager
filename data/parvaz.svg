@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!--
+    Parvaz app icon.
+    Bird glyph: "dove" from Font Awesome Free 6 (Solid), https://fontawesome.com/icons/dove
+    Copyright Fonticons, Inc. — licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
+    Tile, palette and placement are original to Parvaz (GPL-3.0-or-later; see LICENSE).
+  -->
+  <defs>
+    <linearGradient id="tile" x1="0.1" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#30214c"/>
+      <stop offset="0.55" stop-color="#1e1433"/>
+      <stop offset="1" stop-color="#130c20"/>
+    </linearGradient>
+    <linearGradient id="bird" gradientUnits="userSpaceOnUse" x1="22" y1="106" x2="104" y2="24">
+      <stop offset="0" stop-color="#ffb58c"/>
+      <stop offset="0.5" stop-color="#ffa0b6"/>
+      <stop offset="1" stop-color="#eddfff"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#tile)"/>
+  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="29.25" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="1.5"/>
+  <g transform="translate(18.31 12.32) scale(0.19)">
+    <path fill="url(#bird)" d="M160.8 96.5c14 17 31 30.9 49.5 42.2c25.9 15.8 53.7 25.9 77.7 31.6v-31.5c-22.2-30.3-38-67.3-39.4-110.8c-.4-11.3-7.5-21.5-18.4-24.4c-7.6-2-15.8-.2-21 5.8c-13.3 15.4-32.7 44.6-48.4 87.2zM320 144v64c-60.8-5.1-185-43.8-219.3-157.2C97.4 40 87.9 32 76.6 32c-7.9 0-15.3 3.9-18.8 11C46.8 65.9 32 112.1 32 176c0 116.9 80.1 180.5 118.4 202.8L11.8 416.6C6.7 418 2.6 421.8.9 426.8s-.8 10.6 2.3 14.8C21.7 466.2 77.3 512 160 512c3.6 0 7.2-1.2 10-3.5l75.6-60.5H320c88.4 0 160-71.6 160-160V128l29.9-44.9c1.3-2 2.1-4.4 2.1-6.8c0-6.8-5.5-12.3-12.3-12.3H400c-44.2 0-80 35.8-80 80m80-16a16 16 0 1 1 0 32a16 16 0 1 1 0-32"/>
+  </g>
+</svg>
