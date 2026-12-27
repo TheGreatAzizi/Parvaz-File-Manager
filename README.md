@@ -7,7 +7,7 @@
 **A fast, modern, keyboard-first file manager for Wayland desktops.**
 Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Material You theming and a full English & Persian (RTL) interface.
 
-[![Latest release](https://img.shields.io/github/v/release/TheGreatAzizi/Parvaz-File-Manager?style=flat-square&label=release&color=8b5cf6)](https://github.com/TheGreatAzizi/Parvaz-File-Manager/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/TheGreatAzizi/Parvaz-File-Manager?style=flat-square&color=8b5cf6)](https://github.com/TheGreatAzizi/Parvaz-File-Manager/releases/latest)
 [![Release workflow](https://github.com/TheGreatAzizi/Parvaz-File-Manager/actions/workflows/release.yml/badge.svg)](https://github.com/TheGreatAzizi/Parvaz-File-Manager/actions/workflows/release.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-8b5cf6?style=flat-square)](LICENSE)
 [![Rust 2021](https://img.shields.io/badge/Rust-2021-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
