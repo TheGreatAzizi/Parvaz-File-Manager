@@ -1531,7 +1531,7 @@ fn register_action_name(name: &'static str) -> &'static str {
 /// to the root tagged in `Browser::new`. Used to follow keyboard focus in
 /// split view.
 fn browser_under(widget: Option<&gtk::Widget>) -> Option<Rc<Browser>> {
-    let mut cur = widget;
+    let mut cur = widget.cloned();
     while let Some(w) = cur {
         if let Some(ptr) = unsafe { w.data::<Weak<Browser>>("parvaz-browser") } {
             if let Some(b) = unsafe { (*ptr.as_ptr()).upgrade() } {

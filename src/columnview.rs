@@ -244,6 +244,10 @@ impl ColumnView {
                     .map(|b| b.is_cut_path(&d.path))
                     .unwrap_or(false);
                 crate::browser::fill_list_row(&row, &d, false, cut, false);
+                // Column view is name-only, like Finder. The shared list row
+                // also carries size, type and modified, which squeeze the
+                // name down to an ellipsis inside a narrow column.
+                hide_column_row_metadata(&row);
             });
         }
 
@@ -431,9 +435,8 @@ impl ColumnView {
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
             if let Some(cv) = weak.upgrade() {
-                if let Some(adj) = cv.widget.hadjustment() {
-                    adj.set_value(adj.max());
-                }
+                let adj = cv.widget.hadjustment();
+                adj.set_value((adj.upper() - adj.page_size()).max(0.0));
             }
         });
     }
@@ -458,6 +461,22 @@ impl ColumnView {
     }
 }
 
+
+/// Hide size, type and modified cells on a column-view row so the file name
+/// can use the column width. Child order from fill_list_row:
+/// [name box, size, middle, modified].
+fn hide_column_row_metadata(row: &gtk::Box) {
+    let mut idx = 0;
+    let mut child = row.first_child();
+    while let Some(c) = child {
+        if idx >= 1 {
+            c.set_visible(false);
+        }
+        child = c.next_sibling();
+        idx += 1;
+    }
+}
+
 /// Right-click on a column row: select it inside its own column first (so
 /// the browser's menus act on the right items), then open the menu.
 fn attach_column_row_gesture(
@@ -478,11 +497,11 @@ fn attach_column_row_gesture(
         let Some(browser) = weak.upgrade() else {
             return;
         };
-        let pos = (*pos_for_cb.as_ptr()).get();
+        let pos = pos_for_cb.get();
         if pos != u32::MAX && !sel.is_selected(pos) {
             let _ = sel.select_item(pos, true);
         }
-        browser.present_row_menu(widget, x, y);
+        browser.present_row_menu(&widget, x, y);
     });
     row.add_controller(gesture);
     unsafe {

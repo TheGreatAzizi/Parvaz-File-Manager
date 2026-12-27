@@ -2522,7 +2522,7 @@ impl Browser {
     // -----------------------------------------------------------------------
 
     /// Open or close the second panel in this tab.
-    pub fn set_split(&self, on: bool) {
+    pub fn set_split(self: &Rc<Self>, on: bool) {
         if self.split_on.get() == on {
             return;
         }
@@ -2593,7 +2593,7 @@ impl Browser {
     }
 
     /// Reload this listing and the companion panel's.
-    pub fn reload_related(&self) {
+    pub fn reload_related(self: &Rc<Self>) {
         self.reload();
         if let Some(c) = self.companion() {
             c.reload();

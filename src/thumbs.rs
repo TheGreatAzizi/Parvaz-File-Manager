@@ -59,7 +59,7 @@ pub fn load_for_cell(path: &Path, size: i32, cell: &gtk::Box) {
             .upgrade()
             .and_then(|c| {
                 unsafe { c.data::<PathBuf>("parvaz-thumb-path") }
-                    .map(|ptr| (*ptr.as_ptr()) == want)
+                    .map(|ptr| unsafe { (*ptr.as_ptr()) == want })
             })
             .unwrap_or(false);
         if !still_showing {
