@@ -51,7 +51,7 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 
 ### Views, previews and properties
 
-- **List and icon views** — detailed list with sortable **Name**, **Size**, **Type** and **Modified** columns, and an icon grid with small, medium or large icons (`Ctrl+1` / `Ctrl+2`) plus live image thumbnails in the icon grid. Click column headers to sort; folders-first ordering is optional.
+- **List, icon and column views** — detailed list with sortable **Name**, **Size**, **Type** and **Modified** columns, an icon grid with small, medium or large icons (`Ctrl+1` / `Ctrl+2`) plus live image thumbnails, and a macOS-style **column view** (`Ctrl+3`): pick a folder and the next column opens beside it, with breadcrumbs, history and file operations all following your deepest selection. Click column headers to sort; folders-first ordering is optional.
 - **Live preview pane** (`F3`) — shows text, images and file information beside the listing, including kind, size, modification time and location.
 - **Hidden files** — show or hide dotfiles with `Ctrl+H`.
 - **Properties** (`Alt+Return`) — type, location, permissions, modification time and link target; for folders, recursive size and item counts are calculated in the background.
@@ -156,7 +156,7 @@ PARVAZ_LANG=fa parvaz    # force the Persian interface
 | Search / filter | `Ctrl+F` |
 | Show hidden files | `Ctrl+H` |
 | Toggle preview pane | `F3` |
-| List view / icon view | `Ctrl+1` / `Ctrl+2` |
+| List view / icon view / column view | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` |
 | Toggle sidebar | `F9` |
 | Toggle split view (two panels) | `F8` |
 | Refresh | `F5` |

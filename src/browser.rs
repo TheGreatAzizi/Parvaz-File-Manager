@@ -3,6 +3,7 @@
 //! file operations for the current directory.
 
 use crate::app::AppState;
+use crate::columnview::ColumnView;
 use crate::config::{SortColumn, ViewMode};
 use crate::dialogs;
 use crate::fileops::{self, Job};
@@ -143,6 +144,13 @@ pub struct Browser {
     companion: RefCell<Option<Rc<Browser>>>,
     split_on: Cell<bool>,
     split_row: gtk::Paned,
+
+    // Column view (third view mode): the linked-columns widget, whether it
+    // is the active mode, and a flag marking location changes that come
+    // from inside the column view itself (those must not reset it).
+    column_view: Rc<ColumnView>,
+    column_mode: Cell<bool>,
+    column_nav: Cell<bool>,
 }
 
 // ---------------------------------------------------------------------------
@@ -163,7 +171,7 @@ fn filter_matches(obj: &glib::Object, state: &FilterState) -> bool {
     !d.loc_norm.is_empty() && d.loc_norm.contains(q.as_str())
 }
 
-fn sort_compare(a: &glib::Object, b: &glib::Object, state: SortState) -> gtk::Ordering {
+pub(crate) fn sort_compare(a: &glib::Object, b: &glib::Object, state: SortState) -> gtk::Ordering {
     let (Some(da), Some(db)) = (model::unpack(a), model::unpack(b)) else {
         return gtk::Ordering::Equal;
     };
@@ -471,7 +479,7 @@ fn attach_row_gesture(row: &gtk::Box, weak: &Weak<Browser>) {
     }
 }
 
-fn set_row_position(row: &gtk::Box, pos: u32) {
+pub(crate) fn set_row_position(row: &gtk::Box, pos: u32) {
     unsafe {
         if let Some(cell) = row.data::<Rc<Cell<u32>>>("parvaz-row-pos") {
             (*cell.as_ptr()).set(pos);
@@ -493,7 +501,7 @@ fn set_row_compact(row: &gtk::Box, compact: bool) {
     }
 }
 
-fn fill_list_row(row: &gtk::Box, d: &FileData, trash: bool, cut: bool, compact: bool) {
+pub(crate) fn fill_list_row(row: &gtk::Box, d: &FileData, trash: bool, cut: bool, compact: bool) {
     while let Some(child) = row.first_child() {
         row.remove(&child);
     }
@@ -611,6 +619,9 @@ impl Browser {
             let selection = gtk::MultiSelection::new(Some(sorted.clone()));
             let row_registry: Rc<RefCell<Vec<glib::WeakRef<gtk::Widget>>>> =
                 Rc::new(RefCell::new(Vec::new()));
+
+            // ----- Column view (third view mode) ---------------------------
+            let column_view = ColumnView::new(&weak, app.show_hidden.get(), init_sort);
 
             // ----- Header bar title widget --------------------------------
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -905,6 +916,7 @@ impl Browser {
             content_stack.set_hhomogeneous(false);
             content_stack.add_named(&list_page, Some("list"));
             content_stack.add_named(&grid_scroll, Some("grid"));
+            content_stack.add_named(&column_view.widget, Some("columns"));
             content_stack.add_named(&status_page, Some("status"));
             content_stack.add_named(&loading_box, Some("loading"));
             content_stack.set_visible_child_name("loading");
@@ -1318,6 +1330,9 @@ impl Browser {
                 companion: RefCell::new(None),
                 split_on: Cell::new(false),
                 split_row,
+                column_view,
+                column_mode: Cell::new(app.view_mode.get() == ViewMode::Columns),
+                column_nav: Cell::new(false),
             }
         });
 
@@ -1419,6 +1434,9 @@ impl Browser {
     }
 
     pub fn visible_count(&self) -> usize {
+        if self.column_mode.get() {
+            return self.column_view.visible_count();
+        }
         self.selection.n_items() as usize
     }
 
@@ -1693,11 +1711,15 @@ impl Browser {
         self.load_current();
         self.notify_tab_changed();
         self.update_compact();
+        if self.column_mode.get() {
+            self.sync_column_root();
+        }
     }
 
     pub fn navigate(self: &Rc<Self>, loc: Location, record: bool) {
         let current = self.current_location();
         if loc == current {
+            self.column_nav.set(false);
             self.hide_location_edit();
             self.close_search(false, false);
             self.reload();
@@ -1719,6 +1741,12 @@ impl Browser {
         self.hide_location_edit();
         self.close_search(false, false);
         *self.location.borrow_mut() = loc;
+        // External navigation resets the column view; navigation that comes
+        // from inside the column view (folder selection) must not.
+        let internal = self.column_nav.replace(false);
+        if !internal && self.column_mode.get() {
+            self.sync_column_root();
+        }
         self.restore_selection.borrow_mut().clear();
         self.subfolder_search_on.set(false);
         self.search_busy.set(false);
@@ -1787,6 +1815,10 @@ impl Browser {
 
     /// Reload the current directory (or re-run an active subfolder search).
     pub fn reload(self: &Rc<Self>) {
+        if self.column_mode.get() {
+            self.column_view.set_show_hidden(self.show_hidden_flag());
+            self.column_view.reload();
+        }
         if self.search_open.get()
             && self.subfolders.is_active()
             && !self.is_trash()
@@ -2038,6 +2070,9 @@ impl Browser {
     }
 
     pub fn toggle_search_focus(self: &Rc<Self>) {
+        if self.column_mode.get() {
+            return;
+        }
         if self.search_open.get() {
             let len = self.search_entry.text().chars().count() as i32;
             self.search_entry.select_region(0, len);
@@ -2241,6 +2276,10 @@ impl Browser {
     }
 
     pub fn type_ahead(self: &Rc<Self>, ch: char) {
+        if self.column_mode.get() {
+            self.column_view.type_ahead(ch);
+            return;
+        }
         let mut text = if self.search_open.get() {
             self.search_entry.text().to_string()
         } else {
@@ -2308,6 +2347,12 @@ impl Browser {
     }
 
     fn update_view_page(&self) {
+        if self.column_mode.get() {
+            // The column view loads and shows its own state.
+            self.content_stack.set_visible_child_name("columns");
+            self.column_header.set_visible(false);
+            return;
+        }
         if self.loading.get() {
             self.content_stack.set_visible_child_name("loading");
             self.column_header.set_visible(false);
@@ -2417,6 +2462,7 @@ impl Browser {
 
     pub fn set_view(&self, mode: ViewMode) {
         self.grid_mode.set(mode == ViewMode::Grid);
+        self.column_mode.set(mode == ViewMode::Columns);
         match mode {
             ViewMode::Grid => {
                 self.view_btn.set_icon_name("view-list-symbolic");
@@ -2432,6 +2478,19 @@ impl Browser {
                     i18n::tr("view_switch_to_grid")
                 )));
             }
+            ViewMode::Columns => {
+                // The header button keeps toggling between list and icon
+                // view; columns are reached via the menu, Ctrl+3 or prefs.
+                self.view_btn.set_icon_name("view-grid-symbolic");
+                self.view_btn.set_tooltip_text(Some(&format!(
+                    "{} (Ctrl+2)",
+                    i18n::tr("view_switch_to_grid")
+                )));
+            }
+        }
+        self.search_btn.set_sensitive(mode != ViewMode::Columns);
+        if self.column_mode.get() {
+            self.sync_column_root();
         }
         if let Some(c) = self.companion.borrow().as_ref() {
             c.set_view(mode);
@@ -2444,6 +2503,7 @@ impl Browser {
         self.sorter.changed(gtk::SorterChange::Different);
         self.update_sort_header();
         self.update_status();
+        self.column_view.set_sort(sort);
         if let Some(c) = self.companion.borrow().as_ref() {
             c.set_sort(sort);
         }
@@ -2538,6 +2598,42 @@ impl Browser {
         if let Some(c) = self.companion() {
             c.reload();
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Column view integration
+    // -----------------------------------------------------------------------
+
+    /// Point the column view at the current location (the Trash has no
+    /// column listing, so it gets the placeholder instead).
+    fn sync_column_root(&self) {
+        match self.current_location() {
+            Location::Local(dir) => self.column_view.set_root(Some(&dir)),
+            Location::Trash => self.column_view.set_root(None),
+        }
+    }
+
+    /// Called by the column view when a folder is selected there: the
+    /// location follows the deepest selection, but the columns themselves
+    /// are left untouched.
+    pub(crate) fn column_folder_selected(self: &Rc<Self>, path: PathBuf) {
+        self.column_nav.set(true);
+        self.navigate(Location::Local(path), true);
+    }
+
+    /// Called by the column view whenever its selection changes.
+    pub(crate) fn column_selection_changed(self: &Rc<Self>) {
+        self.refresh_ui_state();
+        self.notify_tab_changed();
+    }
+
+    /// True when `path` sits on the clipboard as a cut.
+    pub(crate) fn is_cut_path(&self, path: &Path) -> bool {
+        self.app
+            .upgrade()
+            .and_then(|a| a.clip())
+            .map(|c| c.cut && c.paths.iter().any(|p| p == path))
+            .unwrap_or(false)
     }
 
     /// Open the Properties window for the selection (or the current folder
@@ -2708,6 +2804,9 @@ impl Browser {
     }
 
     pub fn selected(&self) -> Vec<FileData> {
+        if self.column_mode.get() {
+            return self.column_view.selected();
+        }
         let bitset = self.selection.selection();
         let mut out = Vec::new();
         if let Some((mut iter, first)) = gtk::BitsetIter::init_first(&bitset) {
@@ -2728,6 +2827,10 @@ impl Browser {
     }
 
     pub fn select_all(&self) {
+        if self.column_mode.get() {
+            self.column_view.select_all();
+            return;
+        }
         if self.selection.n_items() > 0 {
             let _ = self.selection.select_all();
         }
@@ -2782,7 +2885,7 @@ fn path_lexists(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok()
 }
 
-fn read_row_position(w: &impl IsA<gtk::Widget>) -> u32 {
+pub(crate) fn read_row_position(w: &impl IsA<gtk::Widget>) -> u32 {
     unsafe {
         w.data::<Rc<Cell<u32>>>("parvaz-row-pos")
             .map(|p| (*p.as_ptr()).get())
@@ -2922,6 +3025,13 @@ impl Browser {
         if !self.selection.is_selected(pos) {
             self.selection.select_item(pos, true);
         }
+        self.present_row_menu(widget, x, y);
+    }
+
+    /// Build and show the row context menu for the current selection. The
+    /// selection is expected to be in place already (column rows select
+    /// themselves before calling this).
+    pub(crate) fn present_row_menu(self: &Rc<Self>, widget: &gtk::Widget, x: f64, y: f64) {
         let sel = self.selected();
         if sel.is_empty() {
             return;

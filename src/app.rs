@@ -81,6 +81,7 @@ pub fn view_key(view: ViewMode) -> &'static str {
     match view {
         ViewMode::List => "list",
         ViewMode::Grid => "grid",
+        ViewMode::Columns => "columns",
     }
 }
 
@@ -118,6 +119,7 @@ fn build_app_menu() -> gio::Menu {
     let modes = gio::Menu::new();
     modes.append(Some(i18n::tr("view_list")), Some("win.view-mode::list"));
     modes.append(Some(i18n::tr("view_grid")), Some("win.view-mode::grid"));
+    modes.append(Some(i18n::tr("view_columns")), Some("win.view-mode::columns"));
     view.append_submenu(Some(i18n::tr("view_toggle")), &modes);
     view.append(Some(i18n::tr("show_hidden")), Some("win.show-hidden"));
     view.append(Some(i18n::tr("toggle_preview")), Some("win.preview-pane"));
@@ -585,9 +587,11 @@ impl AppState {
     }
 
     pub fn toggle_view_mode(&self) {
+        // The header button cycles between list and icon view; column view
+        // is reached via the menu, Ctrl+3 or the preferences.
         let next = match self.view_mode.get() {
-            ViewMode::List => ViewMode::Grid,
             ViewMode::Grid => ViewMode::List,
+            _ => ViewMode::Grid,
         };
         self.set_view_mode(next);
     }
@@ -1226,10 +1230,10 @@ impl AppState {
             },
         );
         self.add_string("win.view-mode", view_key(self.view_mode.get()), |app, s| {
-            app.set_view_mode(if s == "grid" {
-                ViewMode::Grid
-            } else {
-                ViewMode::List
+            app.set_view_mode(match s {
+                "grid" => ViewMode::Grid,
+                "columns" => ViewMode::Columns,
+                _ => ViewMode::List,
             });
         });
         self.add_bool("win.split", false, |app, v| {

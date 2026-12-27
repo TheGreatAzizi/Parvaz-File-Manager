@@ -162,11 +162,23 @@ impl Preferences {
         let view_row = combo_row(
             "pref_view_mode",
             "pref_view_mode_desc",
-            &[i18n::tr("pref_view_list"), i18n::tr("pref_view_grid")],
-            if cfg.view == ViewMode::Grid { 1 } else { 0 },
+            &[
+                i18n::tr("pref_view_list"),
+                i18n::tr("pref_view_grid"),
+                i18n::tr("pref_view_columns"),
+            ],
+            match cfg.view {
+                ViewMode::Grid => 1,
+                ViewMode::Columns => 2,
+                ViewMode::List => 0,
+            },
         );
         bind_combo(&view_row, &weak, |app, idx| {
-            app.set_view_mode(if idx == 1 { ViewMode::Grid } else { ViewMode::List });
+            app.set_view_mode(match idx {
+                1 => ViewMode::Grid,
+                2 => ViewMode::Columns,
+                _ => ViewMode::List,
+            });
         });
         defaults.add(&view_row);
 

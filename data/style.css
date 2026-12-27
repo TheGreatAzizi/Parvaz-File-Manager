@@ -790,6 +790,20 @@ window.parvaz-properties-window headerbar {
   font-size: 1em;
 }
 
+/* ----- Column view --------------------------------------------------------- */
+
+.parvaz-columns-scroll {
+  background-color: transparent;
+}
+
+.parvaz-column {
+  border-inline-end: 1px solid @parvaz_border;
+}
+
+.parvaz-column-view {
+  background-color: transparent;
+}
+
 /* ----- Split view (second panel) ------------------------------------------- */
 
 .parvaz-companion {

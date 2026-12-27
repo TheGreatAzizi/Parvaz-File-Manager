@@ -4,6 +4,7 @@
 mod app;
 mod batchrename;
 mod browser;
+mod columnview;
 mod config;
 mod devices;
 mod dialogs;
@@ -117,6 +118,7 @@ fn register_accels(app: &adw::Application) {
         ("win.preview-pane", &["F3"]),
         ("win.view-mode::list", &["<Control>1"]),
         ("win.view-mode::grid", &["<Control>2"]),
+        ("win.view-mode::columns", &["<Control>3"]),
         ("win.sidebar", &["F9"]),
         ("win.split", &["F8"]),
         ("win.refresh", &["F5"]),

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 pub enum ViewMode {
     List,
     Grid,
+    Columns,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,7 +134,11 @@ impl Config {
         let get_str = |key: &str| kf.string("main", key).ok().map(|s| s.to_string());
 
         if let Some(v) = get_str("view") {
-            cfg.view = if v == "grid" { ViewMode::Grid } else { ViewMode::List };
+            cfg.view = match v.as_str() {
+                "grid" => ViewMode::Grid,
+                "columns" => ViewMode::Columns,
+                _ => ViewMode::List,
+            };
         }
         if let Ok(b) = kf.boolean("main", "show-hidden") {
             cfg.show_hidden = b;
@@ -231,6 +236,7 @@ impl Config {
         kf.set_string("main", "view", match self.view {
             ViewMode::List => "list",
             ViewMode::Grid => "grid",
+            ViewMode::Columns => "columns",
         });
         kf.set_boolean("main", "show-hidden", self.show_hidden);
         kf.set_boolean("main", "preview", self.preview);
