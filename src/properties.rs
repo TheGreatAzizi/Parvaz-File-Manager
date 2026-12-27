@@ -9,7 +9,6 @@ use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -336,7 +335,7 @@ fn show_single(app: &Rc<AppState>, d: &FileData) {
 
 fn add_permission_row(list: &gtk::ListBox, path: &Path) {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
-        let text = format_permissions(meta.permissions().mode());
+        let text = format_permissions(crate::details::mode_of(&meta));
         prop_row(list, i18n::tr("props_permissions"), &text);
     }
 }

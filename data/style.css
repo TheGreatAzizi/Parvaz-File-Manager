@@ -1,3 +1,10 @@
+/* Bundled Vazirmatn (SIL OFL 1.1) for all interface text. */
+window,
+popover,
+tooltip {
+  font-family: "Vazirmatn", sans-serif;
+}
+
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Parvaz — interface theme.
@@ -842,4 +849,49 @@ scrollbar slider:hover {
 window.parvaz-window:dir(rtl) .parvaz-sidebar {
   border-right: none;
   border-left: 1px solid @parvaz_border;
+}
+
+/* ----- Embedded terminal ------------------------------------------------ */
+
+.parvaz-terminal-panel {
+  border-top: 1px solid @parvaz_border;
+  background-color: @parvaz_bg;
+}
+
+.parvaz-terminal-bar {
+  padding: 4px 12px;
+}
+
+.parvaz-terminal-title {
+  font-size: 0.85em;
+  color: @parvaz_muted;
+}
+
+.parvaz-terminal {
+  font-family: monospace;
+  font-size: 0.92em;
+  padding: 6px 12px 10px 12px;
+  color: @parvaz_fg;
+}
+
+.parvaz-terminal:focus {
+  outline: none;
+}
+
+.parvaz-row-perms {
+  font-family: monospace;
+}
+
+.parvaz-checksum {
+  font-family: monospace;
+}
+
+.parvaz-star {
+  font-size: 1.4em;
+  min-width: 32px;
+}
+
+.parvaz-col-extra {
+  color: @parvaz_muted;
+  font-size: 0.86em;
 }

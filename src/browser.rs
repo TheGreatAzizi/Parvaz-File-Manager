@@ -27,6 +27,14 @@ const W_SIZE: i32 = 68;
 const W_TYPE: i32 = 132;
 const W_LOC: i32 = 132;
 const W_MOD: i32 = 146;
+const W_PERMS: i32 = 112;
+const W_OWNER: i32 = 110;
+const W_TAGS: i32 = 130;
+
+/// Optional list columns toggled from the View menu.
+pub static SHOW_PERMS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static SHOW_OWNER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static SHOW_TAGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Width occupied by the preview pane (widget width request + end margin).
 const PREVIEW_WIDTH: i32 = 246;
 const SEARCH_LIMIT: usize = 4000;
@@ -547,6 +555,27 @@ pub(crate) fn fill_list_row(row: &gtk::Box, d: &FileData, trash: bool, cut: bool
     let modified = fixed_label(&d.mtime_text(), W_MOD, 0.0);
     modified.add_css_class("parvaz-row-meta");
     row.append(&modified);
+
+    // Optional details columns (list view only; hidden in column view).
+    if SHOW_PERMS.load(std::sync::atomic::Ordering::Relaxed) {
+        let perms = fixed_label(&crate::details::permissions_short(&d.path), W_PERMS, 0.0);
+        perms.add_css_class("parvaz-row-meta");
+        perms.add_css_class("parvaz-row-perms");
+        row.append(&perms);
+    }
+    if SHOW_OWNER.load(std::sync::atomic::Ordering::Relaxed) {
+        let owner = fixed_label(&crate::details::owner_of(&d.path), W_OWNER, 0.0);
+        owner.add_css_class("parvaz-row-meta");
+        owner.add_css_class("parvaz-row-owner");
+        row.append(&owner);
+    }
+    if SHOW_TAGS.load(std::sync::atomic::Ordering::Relaxed) {
+        let badge = crate::tags::get(&d.path).badge();
+        let tag = fixed_label(&badge, W_TAGS, 0.0);
+        tag.add_css_class("parvaz-row-meta");
+        tag.add_css_class("parvaz-row-tags");
+        row.append(&tag);
+    }
 
     let tooltip = if d.is_trash {
         d.location.clone()
@@ -1816,6 +1845,16 @@ impl Browser {
     }
 
     /// Reload the current directory (or re-run an active subfolder search).
+    /// Rebuild the column headers and reload so optional columns appear.
+    pub fn reload_columns(self: &Rc<Self>) {
+        self.update_columns();
+        self.reload();
+    }
+
+    pub fn root_grab_focus(&self) {
+        self.root.grab_focus();
+    }
+
     pub fn reload(self: &Rc<Self>) {
         if self.column_mode.get() {
             self.column_view.set_show_hidden(self.show_hidden_flag());
@@ -2733,6 +2772,25 @@ impl Browser {
             });
         }
         *self.headers.borrow_mut() = headers;
+        let extras = [
+            (SHOW_PERMS.load(std::sync::atomic::Ordering::Relaxed), i18n::tr("col_permissions"), W_PERMS),
+            (SHOW_OWNER.load(std::sync::atomic::Ordering::Relaxed), i18n::tr("col_owner"), W_OWNER),
+            (SHOW_TAGS.load(std::sync::atomic::Ordering::Relaxed), i18n::tr("col_tags"), W_TAGS),
+        ];
+        for (on, text, width) in extras {
+            if !on {
+                continue;
+            }
+            let label = gtk::Label::new(Some(text));
+            label.set_xalign(0.0);
+            label.set_width_request(width);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            label.set_max_width_chars(1);
+            label.add_css_class("parvaz-col-extra");
+            label.set_margin_start(6);
+            label.set_margin_end(6);
+            self.column_header.append(&label);
+        }
         self.apply_compact();
         self.update_sort_header();
     }
@@ -2826,6 +2884,62 @@ impl Browser {
 
     fn selected_paths(&self) -> Vec<PathBuf> {
         self.selected().into_iter().map(|d| d.path).collect()
+    }
+
+    fn model_len(&self) -> u32 {
+        if self.column_mode.get() {
+            // Positions are indices in the active column's sorted model.
+            self.column_view.active_len()
+        } else {
+            self.selection.n_items()
+        }
+    }
+
+    fn name_at(&self, pos: u32) -> Option<String> {
+        if self.column_mode.get() {
+            self.column_view.data_at(pos).map(|d| d.name)
+        } else {
+            self.data_at(pos).map(|d| d.name)
+        }
+    }
+
+    /// Invert the selection in the current view.
+    pub fn invert_selection(&self) {
+        if self.column_mode.get() {
+            self.column_view.invert_selection();
+            return;
+        }
+        let n = self.selection.n_items();
+        if n == 0 {
+            return;
+        }
+        let selected = self.selection.selection();
+        let all = gtk::Bitset::new_range(0, n);
+        let unselected = all.copy();
+        unselected.subtract(&selected);
+        self.selection.set_selection(&unselected, &all);
+    }
+
+    /// Select every visible item whose name matches the glob pattern.
+    pub fn select_pattern(&self, pattern: &str) -> usize {
+        let n = self.model_len();
+        let mut hits = Vec::new();
+        for pos in 0..n {
+            if let Some(name) = self.name_at(pos) {
+                if crate::details::glob_match(pattern, &name) {
+                    hits.push(pos);
+                }
+            }
+        }
+        if self.column_mode.get() {
+            self.column_view.select_positions(&hits);
+        } else {
+            self.selection.unselect_all();
+            for pos in &hits {
+                self.selection.select_item(*pos, false);
+            }
+        }
+        hits.len()
     }
 
     pub fn select_all(&self) {

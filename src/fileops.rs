@@ -8,7 +8,6 @@ use gtk::glib;
 use gtk::prelude::*;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -82,6 +81,35 @@ fn exists_no_follow(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// Preserve Unix permission bits when copying. Windows has no mode bits.
+fn copy_mode(meta: &fs::Metadata, dst: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode();
+        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (meta, dst);
+    }
+}
+
+fn symlink_any(target: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, dst)
+    }
+    #[cfg(not(unix))]
+    {
+        if target.is_dir() {
+            std::os::windows::fs::symlink_dir(target, dst)
+        } else {
+            std::os::windows::fs::symlink_file(target, dst)
+        }
+    }
+}
+
 /// Remove a file, symlink or whole directory tree.
 pub fn remove_any(path: &Path) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
@@ -126,7 +154,7 @@ fn copy_recursive(
                 fs::remove_file(dst).map_err(io_fail)?;
             }
         }
-        symlink(target, dst).map_err(io_fail)?;
+        symlink_any(&target, dst).map_err(io_fail)?;
         return Ok(());
     }
 
@@ -144,8 +172,7 @@ fn copy_recursive(
             let child_dst = dst.join(entry.file_name());
             copy_recursive(&entry.path(), &child_dst, cancel, on_bytes)?;
         }
-        let mode = meta.permissions().mode();
-        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
+        copy_mode(&meta, dst);
         return Ok(());
     }
 
@@ -187,8 +214,7 @@ fn copy_recursive(
         on_bytes(n as u64);
     }
     drop(writer);
-    let mode = meta.permissions().mode();
-    let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
+    copy_mode(&meta, dst);
     Ok(())
 }
 

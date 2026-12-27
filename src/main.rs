@@ -7,7 +7,10 @@ mod batchrename;
 mod browser;
 mod columnview;
 mod config;
+mod details;
 mod devices;
+mod fonts;
+mod indexsearch;
 mod dialogs;
 mod fileops;
 mod i18n;
@@ -16,6 +19,12 @@ mod prefs;
 mod preview;
 mod properties;
 mod sidebar;
+mod tags;
+#[cfg(unix)]
+mod terminal;
+#[cfg(not(unix))]
+#[path = "terminal_stub.rs"]
+mod terminal;
 mod theme;
 mod thumbs;
 mod undo;
@@ -38,6 +47,10 @@ fn main() -> glib::ExitCode {
         eprintln!("parvaz: failed to initialize GTK/libadwaita");
         return glib::ExitCode::FAILURE;
     }
+
+    // Register the bundled Vazirmatn font for this process before any widget
+    // is created, so the interface does not depend on system fonts.
+    fonts::install();
 
     if i18n::is_rtl() {
         gtk::Widget::set_default_direction(gtk::TextDirection::Rtl);
@@ -127,7 +140,12 @@ fn register_accels(app: &adw::Application) {
         ("win.back", &["<Alt>Left"]),
         ("win.forward", &["<Alt>Right"]),
         ("win.up", &["<Alt>Up"]),
-        ("win.open-terminal", &["F4"]),
+        ("win.open-terminal", &["<Shift>F4"]),
+        ("win.embedded-terminal", &["F4"]),
+        ("win.indexed-search", &["<Control><Shift>f"]),
+        ("win.select-invert", &["<Control><Shift>a"]),
+        ("win.select-pattern", &["<Control><Shift>s"]),
+        ("win.tags", &["<Control><Shift>g"]),
         ("win.new-folder", &["<Control><Shift>n"]),
         ("win.new-file", &["<Control><Alt>n"]),
         ("win.rename", &["F2"]),

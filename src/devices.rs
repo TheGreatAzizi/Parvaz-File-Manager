@@ -52,6 +52,9 @@ pub enum DeviceKind {
     },
     /// Backed by UDisks2.
     UDisks { object_path: String },
+    /// Found from the kernel (sysfs / mountinfo) when UDisks2 and GIO did not
+    /// report it. `device` is the block device node, empty for phones.
+    Kernel { device: String },
 }
 
 #[derive(Clone)]
@@ -252,6 +255,427 @@ fn block_to_device(block: &BlockDevice) -> Device {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Kernel fallback: sysfs + mountinfo, used when UDisks2 / GVfs are missing
+// ---------------------------------------------------------------------------
+
+fn decode_mount_field(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 4], 8) {
+                out.push(v);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MountEntry {
+    pub mount_point: PathBuf,
+    pub fs_type: String,
+    pub source: String,
+}
+
+/// Parse /proc/self/mountinfo.
+pub fn parse_mountinfo(text: &str) -> Vec<MountEntry> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some((left, right)) = line.split_once(" - ") else { continue };
+        let l: Vec<&str> = left.split(' ').collect();
+        let r: Vec<&str> = right.split(' ').collect();
+        if l.len() < 5 || r.len() < 2 {
+            continue;
+        }
+        out.push(MountEntry {
+            mount_point: PathBuf::from(decode_mount_field(l[4])),
+            fs_type: r[0].to_string(),
+            source: decode_mount_field(r[1]),
+        });
+    }
+    out
+}
+
+fn pseudo_fs(fs: &str) -> bool {
+    matches!(
+        fs,
+        "proc" | "sysfs" | "devtmpfs" | "tmpfs" | "devpts" | "cgroup" | "cgroup2" | "overlay"
+            | "squashfs" | "autofs" | "mqueue" | "hugetlbfs" | "debugfs" | "tracefs" | "securityfs"
+            | "pstore" | "bpf" | "fusectl" | "configfs" | "efivarfs" | "ramfs" | "nsfs" | "binfmt_misc"
+    ) || fs.starts_with("fuse.agent")
+}
+
+fn read_trim(path: &Path) -> String {
+    std::fs::read_to_string(path).map(|s| s.trim().to_string()).unwrap_or_default()
+}
+
+fn label_for_device(dev: &str) -> Option<String> {
+    let target = Path::new(dev).file_name()?.to_os_string();
+    for dir in ["/dev/disk/by-label", "/dev/disk/by-uuid"] {
+        let Ok(rd) = std::fs::read_dir(dir) else { continue };
+        for e in rd.flatten() {
+            if let Ok(link) = std::fs::read_link(e.path()) {
+                if link.file_name() == Some(target.as_os_str()) {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if dir.ends_with("by-label") {
+                        return Some(decode_udev_name(&name));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// udev encodes special characters in by-label names as \\xNN.
+fn decode_udev_name(name: &str) -> String {
+    let b = name.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1] == b'x' {
+            if let Ok(v) = u8::from_str_radix(&name[i + 2..i + 4], 16) {
+                out.push(v);
+                i += 4;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1000.0 && u < UNITS.len() - 1 {
+        v /= 1000.0;
+        u += 1;
+    }
+    if u == 0 { format!("{bytes} B") } else { format!("{v:.0} {}", UNITS[u]) }
+}
+
+/// Block devices and mounted phones discovered directly from the kernel.
+fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBuf>) -> Vec<Device> {
+    let mut out = Vec::new();
+    let mounts = parse_mountinfo(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default());
+    let swaps = std::fs::read_to_string("/proc/swaps").unwrap_or_default();
+
+    let mut names: Vec<String> = std::fs::read_dir("/sys/class/block")
+        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect())
+        .unwrap_or_default();
+    names.sort();
+    for name in names {
+        if name.starts_with("loop") || name.starts_with("ram") || name.starts_with("zram") || name.starts_with("dm-") {
+            continue;
+        }
+        let sys = PathBuf::from("/sys/class/block").join(&name);
+        let dev = format!("/dev/{name}");
+        if known_devices.contains(&dev) {
+            continue;
+        }
+        if swaps.lines().any(|l| l.split_whitespace().next() == Some(dev.as_str())) {
+            continue;
+        }
+        let is_partition = sys.join("partition").exists();
+        let optical = name.starts_with("sr");
+        let parent_removable = if is_partition {
+            sys.parent()
+                .and_then(|_| std::fs::canonicalize(&sys).ok())
+                .and_then(|p| p.parent().map(|d| read_trim(&d.join("removable")) == "1"))
+                .unwrap_or(false)
+        } else {
+            read_trim(&sys.join("removable")) == "1"
+        };
+        let sectors: u64 = read_trim(&sys.join("size")).parse().unwrap_or(0);
+        let dev_mounts: Vec<&MountEntry> = mounts
+            .iter()
+            .filter(|m| m.source == dev && !pseudo_fs(&m.fs_type))
+            .collect();
+        let home = glib::home_dir();
+        let mounted_system = dev_mounts.iter().any(|m| {
+            is_system_path(&m.mount_point)
+                || m.mount_point == Path::new("/home")
+                || home.starts_with(&m.mount_point)
+        });
+        if mounted_system {
+            continue;
+        }
+        // Whole disks that are split into partitions are represented by the partitions.
+        if !is_partition && !optical {
+            let has_parts = std::fs::read_dir(&sys)
+                .map(|rd| rd.flatten().any(|e| e.path().join("partition").exists()))
+                .unwrap_or(false);
+            if has_parts {
+                continue;
+            }
+        }
+        if optical && sectors == 0 {
+            continue; // empty drive
+        }
+        let mount_path = dev_mounts
+            .iter()
+            .map(|m| m.mount_point.clone())
+            .find(|p| !known_mounts.contains(p));
+        if dev_mounts.iter().any(|m| known_mounts.contains(&m.mount_point)) {
+            continue;
+        }
+        // Unmounted: only show partitions, removable media and optical discs,
+        // so internal whole disks without a known filesystem stay hidden.
+        if mount_path.is_none() && !(is_partition || parent_removable || optical) {
+            continue;
+        }
+        if mount_path.is_none() && sectors == 0 {
+            continue;
+        }
+        let model = {
+            let base = std::fs::canonicalize(&sys).unwrap_or(sys.clone());
+            let disk = if is_partition { base.parent().map(|p| p.to_path_buf()).unwrap_or(base) } else { base };
+            let m = read_trim(&disk.join("device/model"));
+            let v = read_trim(&disk.join("device/vendor"));
+            let v = if v.starts_with("0x") { String::new() } else { v };
+            let m = if m.starts_with("0x") { String::new() } else { m };
+            format!("{v} {m}").trim().to_string()
+        };
+        let label = label_for_device(&dev).unwrap_or_else(|| {
+            if !model.is_empty() {
+                format!("{model} ({name})")
+            } else {
+                name.clone()
+            }
+        });
+        let icon = if optical {
+            "media-optical-symbolic"
+        } else if parent_removable {
+            "drive-removable-media-symbolic"
+        } else {
+            "drive-harddisk-symbolic"
+        };
+        let mut tip = match &mount_path {
+            Some(p) => i18n::mounted_at(&p.to_string_lossy()),
+            None => i18n::tr("not_mounted").to_string(),
+        };
+        tip.push_str(&format!("\n{}: {dev}", i18n::tr("device")));
+        if sectors > 0 {
+            tip.push_str(&format!(" ({})", human_size(sectors * 512)));
+        }
+        let can_unmount = mount_path.is_some();
+        out.push(Device {
+            id: format!("kernel:{dev}"),
+            label,
+            tooltip: tip,
+            icon: gio::ThemedIcon::new(icon).upcast(),
+            mount_path,
+            can_unmount,
+            kind: DeviceKind::Kernel { device: dev },
+        });
+    }
+
+    // Phones / cameras exposed by GVfs under /run/user/<uid>/gvfs.
+    let gvfs = glib::user_runtime_dir().join("gvfs");
+    if let Ok(rd) = std::fs::read_dir(&gvfs) {
+        for e in rd.flatten() {
+            let path = e.path();
+            let fname = e.file_name().to_string_lossy().to_string();
+            if known_mounts.contains(&path) {
+                continue;
+            }
+            let (icon, fallback) = if fname.starts_with("mtp:") {
+                ("phone-symbolic", i18n::tr("phone"))
+            } else if fname.starts_with("gphoto2:") {
+                ("camera-photo-symbolic", i18n::tr("camera"))
+            } else {
+                continue;
+            };
+            let label = fname
+                .split_once("host=")
+                .map(|(_, h)| h.trim_matches(['[', ']']).to_string())
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| fallback.to_string());
+            out.push(Device {
+                id: format!("gvfs:{fname}"),
+                label,
+                tooltip: i18n::mounted_at(&path.to_string_lossy()),
+                icon: gio::ThemedIcon::new(icon).upcast(),
+                mount_path: Some(path),
+                can_unmount: true,
+                kind: DeviceKind::Kernel { device: String::new() },
+            });
+        }
+    }
+
+    // USB phones/cameras that are connected but not mounted by GVfs.
+    if let Ok(rd) = std::fs::read_dir("/sys/bus/usb/devices") {
+        for e in rd.flatten() {
+            let d = e.path();
+            let product = read_trim(&d.join("product"));
+            if product.is_empty() {
+                continue;
+            }
+            let mut phone = false;
+            if let Ok(ifs) = std::fs::read_dir(&d) {
+                for i in ifs.flatten() {
+                    let class = read_trim(&i.path().join("bInterfaceClass"));
+                    let istr = read_trim(&i.path().join("interface")).to_lowercase();
+                    if class.eq_ignore_ascii_case("06") || istr.contains("mtp") || istr.contains("ptp") {
+                        phone = true;
+                    }
+                }
+            }
+            if !phone {
+                continue;
+            }
+            if out.iter().any(|x| x.label.contains(&product)) || known_devices.contains(&product) {
+                continue;
+            }
+            let bus = read_trim(&d.join("busnum"));
+            let devnum = read_trim(&d.join("devnum"));
+            out.push(Device {
+                id: format!("usb:{bus}:{devnum}"),
+                label: product,
+                tooltip: i18n::tr("phone_not_mounted").to_string(),
+                icon: gio::ThemedIcon::new("phone-symbolic").upcast(),
+                mount_path: None,
+                can_unmount: false,
+                kind: DeviceKind::Kernel { device: format!("usb:{bus},{devnum}") },
+            });
+        }
+    }
+    out
+}
+
+/// Mount a kernel-discovered block device with udisksctl when available.
+fn kernel_mount_block(app: &Rc<AppState>, dev: &Device, device: &str) {
+    if glib::find_program_in_path("udisksctl").is_none() {
+        app.toast(i18n::tr("mount_needs_udisks"));
+        return;
+    }
+    app.toast(&i18n::mounting(&dev.label));
+    let (tx, rx) = std::sync::mpsc::channel::<Result<String, String>>();
+    let device = device.to_string();
+    std::thread::spawn(move || {
+        let res = std::process::Command::new("udisksctl")
+            .args(["mount", "-b", &device, "--no-user-interaction"])
+            .output()
+            .map_err(|e| e.to_string())
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok(String::from_utf8_lossy(&o.stdout).to_string())
+                } else {
+                    Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+                }
+            });
+        let _ = tx.send(res);
+    });
+    let weak = Rc::downgrade(app);
+    let label = dev.label.clone();
+    glib::timeout_add_local(std::time::Duration::from_millis(80), move || {
+        let Some(app) = weak.upgrade() else { return glib::ControlFlow::Break };
+        match rx.try_recv() {
+            Ok(Ok(text)) => {
+                app.sidebar.rebuild();
+                app.toast(&i18n::device_mounted(&label));
+                if let Some(mp) = text.rsplit(" at ").next() {
+                    let mp = PathBuf::from(mp.trim().trim_end_matches('.'));
+                    if mp.is_dir() {
+                        app.navigate_active(Location::Local(mp));
+                    }
+                }
+                glib::ControlFlow::Break
+            }
+            Ok(Err(e)) => {
+                app.toast(&format!("{}: {e}", i18n::tr("mount_failed")));
+                glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(_) => glib::ControlFlow::Break,
+        }
+    });
+}
+
+/// Mount a connected phone/camera through GVfs (MTP, then PTP).
+fn kernel_mount_phone(app: &Rc<AppState>, dev: &Device, usb: &str) {
+    let spec = usb.trim_start_matches("usb:");
+    app.toast(&i18n::mounting(&dev.label));
+    let uri = format!("mtp://[usb:{spec}]/");
+    let file = gio::File::for_uri(&uri);
+    let weak = Rc::downgrade(app);
+    let label = dev.label.clone();
+    let op = gtk::MountOperation::new(Some(&app.window));
+    let uri2 = uri.clone();
+    file.mount_enclosing_volume(
+        gio::MountMountFlags::NONE,
+        Some(&op),
+        None::<&gio::Cancellable>,
+        move |res| {
+            let Some(app) = weak.upgrade() else { return };
+            match res {
+                Ok(()) => {
+                    app.sidebar.rebuild();
+                    app.toast(&i18n::device_mounted(&label));
+                    if let Some(p) = gio::File::for_uri(&uri2).path() {
+                        app.navigate_active(Location::Local(p));
+                    }
+                }
+                Err(e) => {
+                    app.toast(&format!("{}: {}", i18n::tr("mount_failed"), plain_error(&e)));
+                }
+            }
+        },
+    );
+}
+
+fn kernel_unmount(app: &Rc<AppState>, path: &Path) {
+    if glib::find_program_in_path("udisksctl").is_none() {
+        // GVfs phone mounts can be unmounted through GIO.
+        let mount = gio::File::for_path(path).find_enclosing_mount(None::<&gio::Cancellable>);
+        if let Ok(m) = mount {
+            let weak = Rc::downgrade(app);
+            let root = path.to_path_buf();
+            m.unmount_with_operation(
+                gio::MountUnmountFlags::NONE,
+                Some(&gtk::MountOperation::new(Some(&app.window))),
+                None::<&gio::Cancellable>,
+                move |res| {
+                    if let Some(app) = weak.upgrade() {
+                        app.sidebar.rebuild();
+                        if res.is_ok() {
+                            app.leave_unmounted_mount(&root);
+                        }
+                    }
+                },
+            );
+            return;
+        }
+        app.toast(i18n::tr("mount_needs_udisks"));
+        return;
+    }
+    let mp = path.to_path_buf();
+    let _ = std::process::Command::new("udisksctl")
+        .args(["unmount", "-b"])
+        .arg(device_for_mount(&mp).unwrap_or_default())
+        .status();
+    app.sidebar.rebuild();
+    app.leave_unmounted_mount(&mp);
+}
+
+fn device_for_mount(mp: &Path) -> Option<String> {
+    parse_mountinfo(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+        .into_iter()
+        .find(|m| m.mount_point == mp)
+        .map(|m| m.source)
+}
+
 /// Combine GIO mounts/volumes with the latest UDisks2 block devices. Must be
 /// called on the main thread.
 pub fn list_devices(blocks: &[BlockDevice]) -> Vec<Device> {
@@ -280,6 +704,11 @@ pub fn list_devices(blocks: &[BlockDevice]) -> Vec<Device> {
         }
         out.push(block_to_device(block));
     }
+    let mut known_devices = gio_unix_devices.clone();
+    for b in blocks {
+        known_devices.insert(b.device.clone());
+    }
+    out.extend(kernel_devices(&known_devices, &mounted_paths));
     out
 }
 
@@ -658,6 +1087,13 @@ pub fn mount_device(app: &Rc<AppState>, dev: &Device) {
             app.toast(&i18n::mounting(&dev.label));
             udisks_call(app, object_path, "Mount", &dev.label, true, None);
         }
+        DeviceKind::Kernel { device } => {
+            if device.starts_with("usb:") {
+                kernel_mount_phone(app, dev, device);
+            } else if !device.is_empty() {
+                kernel_mount_block(app, dev, device);
+            }
+        }
         _ => {}
     }
 }
@@ -709,6 +1145,11 @@ pub fn unmount_device(app: &Rc<AppState>, dev: &Device) {
         }
         DeviceKind::UDisks { object_path } => {
             udisks_call(app, object_path, "Unmount", &dev.label, false, mount_path);
+        }
+        DeviceKind::Kernel { .. } => {
+            if let Some(p) = &mount_path {
+                kernel_unmount(app, p);
+            }
         }
     }
 }

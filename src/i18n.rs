@@ -353,7 +353,45 @@ fn en(key: &str) -> &'static str {
         "archive_tool_missing" => "Python 3 is required to handle archives",
         "archive_created" => "Archive created",
         "archive_extracted" => "Archive extracted",
-        _ => "",
+                "embedded_terminal" => "Embedded terminal",
+        "terminal_cd" => "Terminal: go to current folder",
+        "terminal_exited" => "shell exited (F4 to close, reopen to restart)",
+        "col_permissions" => "Permissions",
+        "col_owner" => "Owner",
+        "col_tags" => "Tags",
+        "select_invert" => "Invert selection",
+        "select_pattern" => "Select by pattern…",
+        "select_pattern_hint" => "Use * and ? wildcards, e.g. *.jpg",
+        "select" => "Select",
+        "tags_rating" => "Tags and rating…",
+        "tags_hint" => "Separate tags with commas. Click a star to rate.",
+        "tags_placeholder" => "e.g. work, important",
+        "known_tags" => "Existing tags",
+        "clear_tags" => "Clear",
+        "save" => "Save",
+        "tags_saved" => "Tags saved",
+        "tags" => "Tags",
+        "rating" => "Rating",
+        "checksum" => "SHA-256 checksum",
+        "create_link" => "Create symbolic link",
+        "link_suffix" => " - link",
+        "link_created" => "Symbolic link created",
+        "copy_name" => "Copy file name",
+        "names_copied" => "File names copied",
+        "indexed_search" => "Search home folder…",
+        "indexed_search_hint" => "Search file names in your home folder",
+        "indexing" => "Indexing home folder…",
+        "tagged_files" => "Tagged files…",
+        "no_tags_yet" => "No tags yet. Select files and use Tags and rating.",
+        "select_first" => "Select items first",
+        "select_file_first" => "Select a file first",
+        "close" => "Close",
+        "phone" => "Phone",
+        "camera" => "Camera",
+        "phone_not_mounted" => "Connected by USB, not mounted. Click to mount with MTP/PTP (needs gvfs-mtp or gvfs-gphoto2).",
+        "mount_needs_udisks" => "Mounting this device needs udisks2 (udisksctl).",
+        "embedded_terminal_unsupported" => "The embedded terminal is not available on this platform. Use the external terminal from the menu.",
+_ => "",
     }
 }
 
@@ -637,7 +675,45 @@ fn fa(key: &str) -> &'static str {
         "archive_tool_missing" => "برای کار با بایگانی‌ها پایتون ۳ لازم است",
         "archive_created" => "بایگانی ساخته شد",
         "archive_extracted" => "بایگانی استخراج شد",
-        _ => "",
+                "embedded_terminal" => "پایانهٔ داخلی",
+        "terminal_cd" => "پایانه: رفتن به پوشهٔ فعلی",
+        "terminal_exited" => "پوسته بسته شد (F4 برای بستن)",
+        "col_permissions" => "مجوزها",
+        "col_owner" => "مالک",
+        "col_tags" => "برچسب‌ها",
+        "select_invert" => "وارونه کردن انتخاب",
+        "select_pattern" => "انتخاب با الگو…",
+        "select_pattern_hint" => "از * و ? استفاده کنید، مثلاً ‎*.jpg",
+        "select" => "انتخاب",
+        "tags_rating" => "برچسب و امتیاز…",
+        "tags_hint" => "برچسب‌ها را با ویرگول جدا کنید. برای امتیاز روی ستاره بزنید.",
+        "tags_placeholder" => "مثلاً کار، مهم",
+        "known_tags" => "برچسب‌های موجود",
+        "clear_tags" => "پاک کردن",
+        "save" => "ذخیره",
+        "tags_saved" => "برچسب‌ها ذخیره شد",
+        "tags" => "برچسب‌ها",
+        "rating" => "امتیاز",
+        "checksum" => "جمع‌آزمای SHA-256",
+        "create_link" => "ساخت پیوند نمادین",
+        "link_suffix" => " - پیوند",
+        "link_created" => "پیوند نمادین ساخته شد",
+        "copy_name" => "رونوشت نام فایل",
+        "names_copied" => "نام فایل‌ها رونوشت شد",
+        "indexed_search" => "جست‌وجو در پوشهٔ خانه…",
+        "indexed_search_hint" => "جست‌وجوی نام فایل‌ها در پوشهٔ خانه",
+        "indexing" => "در حال نمایه‌سازی پوشهٔ خانه…",
+        "tagged_files" => "فایل‌های برچسب‌دار…",
+        "no_tags_yet" => "هنوز برچسبی نیست. فایل‌ها را انتخاب کنید و «برچسب و امتیاز» را بزنید.",
+        "select_first" => "اول موردی را انتخاب کنید",
+        "select_file_first" => "اول یک فایل را انتخاب کنید",
+        "close" => "بستن",
+        "phone" => "گوشی",
+        "camera" => "دوربین",
+        "phone_not_mounted" => "با کابل وصل است ولی سوار نشده. برای سوار کردن با MTP/PTP کلیک کنید (به gvfs-mtp یا gvfs-gphoto2 نیاز دارد).",
+        "mount_needs_udisks" => "سوار کردن این دستگاه به udisks2 ‏(udisksctl) نیاز دارد.",
+        "embedded_terminal_unsupported" => "پایانهٔ داخلی روی این سیستم‌عامل در دسترس نیست. از پایانهٔ بیرونی در منو استفاده کنید.",
+_ => "",
     }
 }
 
@@ -848,5 +924,19 @@ pub fn conflict_body(n: usize) -> String {
             }
         }
         Lang::Fa => format!("{n} مورد با همین نام از پیش در مقصد هست. چه می‌خواهید بکنید؟"),
+    }
+}
+
+pub fn selected_count(n: usize) -> String {
+    match lang() {
+        Lang::En => format!("{n} selected"),
+        Lang::Fa => format!("{n} مورد انتخاب شد"),
+    }
+}
+
+pub fn indexed_count(n: usize) -> String {
+    match lang() {
+        Lang::En => format!("{n} items indexed"),
+        Lang::Fa => format!("{n} مورد نمایه شد"),
     }
 }

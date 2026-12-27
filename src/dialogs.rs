@@ -262,3 +262,303 @@ pub fn show_about(parent: &impl IsA<gtk::Window>) {
     about.set_modal(true);
     about.present();
 }
+
+/// Ask for free text (patterns, etc.).
+pub fn prompt_text<F>(
+    parent: &impl IsA<gtk::Window>,
+    heading: &str,
+    body: &str,
+    initial: &str,
+    ok_label: &str,
+    on_ok: F,
+) where
+    F: FnOnce(String) + 'static,
+{
+    let dialog = adw::MessageDialog::new(Some(parent), Some(heading), Some(body));
+    let entry = gtk::Entry::new();
+    entry.set_text(initial);
+    entry.set_activates_default(true);
+    entry.set_margin_top(6);
+    dialog.set_extra_child(Some(&entry));
+    dialog.add_response("cancel", i18n::tr("cancel"));
+    dialog.add_response("ok", ok_label);
+    dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("cancel");
+    let d2 = dialog.clone();
+    entry.connect_activate(move |_| d2.response("ok"));
+    let focus = entry.clone();
+    glib::timeout_add_local_once(Duration::from_millis(90), move || {
+        focus.grab_focus();
+        focus.select_region(0, -1);
+    });
+    dialog.choose(None::<&gio::Cancellable>, move |response| {
+        if response == "ok" {
+            on_ok(entry.text().to_string());
+        }
+    });
+}
+
+/// Show read-only text (checksums) with a copy button.
+pub fn show_text(parent: &impl IsA<gtk::Window>, heading: &str, text: &str) {
+    let dialog = adw::MessageDialog::new(Some(parent), Some(heading), None);
+    let label = gtk::Label::new(Some(text));
+    label.set_selectable(true);
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::Char);
+    label.add_css_class("parvaz-checksum");
+    label.set_direction(gtk::TextDirection::Ltr);
+    dialog.set_extra_child(Some(&label));
+    dialog.add_response("copy", i18n::tr("copy"));
+    dialog.add_response("close", i18n::tr("close"));
+    dialog.set_close_response("close");
+    let owned = text.to_string();
+    dialog.choose(None::<&gio::Cancellable>, move |response| {
+        if response == "copy" {
+            if let Some(display) = gtk::gdk::Display::default() {
+                display.clipboard().set_text(&owned);
+            }
+        }
+    });
+}
+
+/// Tags and star rating editor.
+pub fn tags_dialog<F>(
+    parent: &impl IsA<gtk::Window>,
+    initial_tags: &str,
+    initial_rating: u8,
+    known: &[String],
+    on_ok: F,
+) where
+    F: FnOnce(String, u8) + 'static,
+{
+    let dialog = adw::MessageDialog::new(
+        Some(parent),
+        Some(i18n::tr("tags_rating")),
+        Some(i18n::tr("tags_hint")),
+    );
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let entry = gtk::Entry::new();
+    entry.set_text(initial_tags);
+    entry.set_placeholder_text(Some(i18n::tr("tags_placeholder")));
+    entry.set_activates_default(true);
+    content.append(&entry);
+    if !known.is_empty() {
+        let hint = gtk::Label::new(Some(&format!("{}: {}", i18n::tr("known_tags"), known.join("، "))));
+        hint.set_wrap(true);
+        hint.set_xalign(0.0);
+        hint.add_css_class("dim-label");
+        content.append(&hint);
+    }
+    let rating_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    rating_row.set_halign(gtk::Align::Center);
+    let rating = std::rc::Rc::new(std::cell::Cell::new(initial_rating.min(5)));
+    let buttons: std::rc::Rc<Vec<gtk::ToggleButton>> = std::rc::Rc::new(
+        (1..=5)
+            .map(|_| {
+                let b = gtk::ToggleButton::new();
+                b.add_css_class("flat");
+                b.add_css_class("parvaz-star");
+                b
+            })
+            .collect(),
+    );
+    let refresh = {
+        let buttons = buttons.clone();
+        let rating = rating.clone();
+        move || {
+            for (i, b) in buttons.iter().enumerate() {
+                let on = (i as u8) < rating.get();
+                b.set_label(if on { "★" } else { "☆" });
+            }
+        }
+    };
+    for (i, b) in buttons.iter().enumerate() {
+        let rating = rating.clone();
+        let refresh = refresh.clone();
+        b.connect_clicked(move |_| {
+            let value = i as u8 + 1;
+            // Clicking the current rating again clears it.
+            rating.set(if rating.get() == value { 0 } else { value });
+            refresh();
+        });
+        rating_row.append(b);
+    }
+    refresh();
+    content.append(&rating_row);
+    dialog.set_extra_child(Some(&content));
+    dialog.add_response("cancel", i18n::tr("cancel"));
+    dialog.add_response("clear", i18n::tr("clear_tags"));
+    dialog.add_response("ok", i18n::tr("save"));
+    dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("cancel");
+    let d2 = dialog.clone();
+    entry.connect_activate(move |_| d2.response("ok"));
+    let focus = entry.clone();
+    glib::timeout_add_local_once(Duration::from_millis(90), move || { focus.grab_focus(); });
+    dialog.choose(None::<&gio::Cancellable>, move |response| {
+        if response == "ok" {
+            on_ok(entry.text().to_string(), rating.get());
+        } else if response == "clear" {
+            on_ok(String::new(), 0);
+        }
+    });
+}
+
+/// A search window listing paths; activating a row opens it.
+pub fn search_window<Q, S, O>(
+    parent: &impl IsA<gtk::Window>,
+    title: &str,
+    hint: &str,
+    query: Q,
+    status: S,
+    on_open: O,
+) where
+    Q: Fn(&str) -> Vec<(std::path::PathBuf, String)> + 'static,
+    S: Fn() -> String + 'static,
+    O: Fn(std::path::PathBuf) + 'static,
+{
+    let window = adw::Window::new();
+    window.set_transient_for(Some(parent));
+    window.set_title(Some(title));
+    window.set_default_size(640, 460);
+    window.add_css_class("parvaz-window");
+
+    let toolbar = adw::ToolbarView::new();
+    let header = adw::HeaderBar::new();
+    header.set_title_widget(Some(&adw::WindowTitle::new(title, "")));
+    toolbar.add_top_bar(&header);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.set_margin_top(10);
+    content.set_margin_bottom(10);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+    let entry = gtk::SearchEntry::new();
+    entry.set_placeholder_text(Some(hint));
+    entry.set_hexpand(true);
+    content.append(&entry);
+    let status_label = gtk::Label::new(Some(&status()));
+    status_label.set_xalign(0.0);
+    status_label.add_css_class("dim-label");
+    content.append(&status_label);
+
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    list.add_css_class("boxed-list");
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&list));
+    content.append(&scroll);
+    toolbar.set_content(Some(&content));
+    window.set_content(Some(&toolbar));
+
+    let paths: std::rc::Rc<std::cell::RefCell<Vec<std::path::PathBuf>>> = Default::default();
+    let query = std::rc::Rc::new(query);
+    let status = std::rc::Rc::new(status);
+    let on_open = std::rc::Rc::new(on_open);
+
+    let refill = {
+        let list = list.clone();
+        let paths = paths.clone();
+        let query = query.clone();
+        let status = status.clone();
+        let status_label = status_label.clone();
+        move |text: &str| {
+            while let Some(child) = list.first_child() {
+                list.remove(&child);
+            }
+            let rows = query(text);
+            let mut stored = Vec::new();
+            for (path, extra) in rows {
+                let row_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                row_box.set_margin_top(4);
+                row_box.set_margin_bottom(4);
+                row_box.set_margin_start(8);
+                row_box.set_margin_end(8);
+                let name = gtk::Label::new(Some(
+                    &path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                ));
+                name.set_xalign(0.0);
+                let mut sub = model::display_path(path.parent().unwrap_or(&path));
+                if !extra.is_empty() {
+                    sub = format!("{extra}   {sub}");
+                }
+                let where_ = gtk::Label::new(Some(&sub));
+                where_.set_xalign(0.0);
+                where_.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                where_.add_css_class("dim-label");
+                row_box.append(&name);
+                row_box.append(&where_);
+                list.append(&row_box);
+                stored.push(path);
+            }
+            *paths.borrow_mut() = stored;
+            let st = status();
+            status_label.set_text(&st);
+            status_label.set_visible(!st.is_empty());
+            if let Some(first) = list.row_at_index(0) {
+                list.select_row(Some(&first));
+            }
+        }
+    };
+    refill("");
+
+    {
+        let refill = refill.clone();
+        entry.connect_search_changed(move |e| refill(&e.text()));
+    }
+    // Refresh while the index is still being built.
+    {
+        let entry = entry.clone();
+        let refill = refill.clone();
+        let weak = window.downgrade();
+        glib::timeout_add_local(Duration::from_millis(700), move || {
+            if weak.upgrade().is_none() {
+                return glib::ControlFlow::Break;
+            }
+            let text = entry.text().to_string();
+            if !text.trim().is_empty() {
+                refill(&text);
+            } else {
+                refill("");
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+    let open_row = {
+        let paths = paths.clone();
+        let on_open = on_open.clone();
+        let window = window.clone();
+        move |index: i32| {
+            let path = paths.borrow().get(index as usize).cloned();
+            if let Some(path) = path {
+                on_open(path);
+                window.close();
+            }
+        }
+    };
+    {
+        let open_row = open_row.clone();
+        list.connect_row_activated(move |_, row| open_row(row.index()));
+    }
+    {
+        let list = list.clone();
+        entry.connect_activate(move |_| {
+            if let Some(row) = list.selected_row() {
+                row.activate();
+            }
+        });
+    }
+    {
+        let entry_focus = entry.clone();
+        glib::timeout_add_local_once(Duration::from_millis(90), move || { entry_focus.grab_focus(); });
+    }
+    window.present();
+}
+

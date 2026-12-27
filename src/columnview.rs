@@ -154,6 +154,46 @@ impl ColumnView {
         }
     }
 
+    fn active_column(&self) -> Option<(gtk::MultiSelection,)> {
+        let cols = self.columns.borrow();
+        for col in cols.iter().rev() {
+            if col.selection.selection().size() > 0 {
+                return Some((col.selection.clone(),));
+            }
+        }
+        cols.last().map(|c| (c.selection.clone(),))
+    }
+
+    pub(crate) fn data_at(&self, pos: u32) -> Option<FileData> {
+        let (sel,) = self.active_column()?;
+        sel.item(pos).and_then(|o| model::unpack(&o))
+    }
+
+    pub(crate) fn active_len(&self) -> u32 {
+        self.active_column().map(|(sel,)| sel.n_items()).unwrap_or(0)
+    }
+
+    pub fn invert_selection(&self) {
+        let Some((sel,)) = self.active_column() else { return };
+        let n = sel.n_items();
+        if n == 0 {
+            return;
+        }
+        let selected = sel.selection();
+        let all = gtk::Bitset::new_range(0, n);
+        let unselected = all.copy();
+        unselected.subtract(&selected);
+        sel.set_selection(&unselected, &all);
+    }
+
+    pub fn select_positions(&self, positions: &[u32]) {
+        let Some((sel,)) = self.active_column() else { return };
+        sel.unselect_all();
+        for pos in positions {
+            sel.select_item(*pos, false);
+        }
+    }
+
     /// Type-ahead: accumulate a prefix and jump to the first matching item,
     /// searching from the deepest column upwards.
     pub fn type_ahead(&self, ch: char) {

@@ -58,6 +58,7 @@ pub struct AppState {
     actions: RefCell<HashMap<&'static str, gio::SimpleAction>>,
     syncing: Cell<bool>,
     history: RefCell<crate::undo::History>,
+    pub terminal: Rc<crate::terminal::TerminalPanel>,
 }
 
 pub fn column_key(col: SortColumn) -> &'static str {
@@ -109,6 +110,12 @@ fn build_app_menu() -> gio::Menu {
     edit.append(Some(i18n::tr("copy_to")), Some("win.copy-to"));
     edit.append(Some(i18n::tr("move_to")), Some("win.move-to"));
     edit.append(Some(i18n::tr("compress")), Some("win.compress"));
+    edit.append(Some(i18n::tr("select_invert")), Some("win.select-invert"));
+    edit.append(Some(i18n::tr("select_pattern")), Some("win.select-pattern"));
+    edit.append(Some(i18n::tr("tags_rating")), Some("win.tags"));
+    edit.append(Some(i18n::tr("checksum")), Some("win.checksum"));
+    edit.append(Some(i18n::tr("create_link")), Some("win.create-link"));
+    edit.append(Some(i18n::tr("copy_name")), Some("win.copy-name"));
     edit.append(Some(i18n::tr("extract_here")), Some("win.extract"));
     menu.append_section(None, &edit);
 
@@ -130,11 +137,18 @@ fn build_app_menu() -> gio::Menu {
     view.append(Some(i18n::tr("toggle_preview")), Some("win.preview-pane"));
     view.append(Some(i18n::tr("sidebar_toggle")), Some("win.sidebar"));
     view.append(Some(i18n::tr("toggle_split")), Some("win.split"));
+    view.append(Some(i18n::tr("col_permissions")), Some("win.show-permissions"));
+    view.append(Some(i18n::tr("col_owner")), Some("win.show-owner"));
+    view.append(Some(i18n::tr("col_tags")), Some("win.show-tags"));
     menu.append_section(None, &view);
 
     let extra = gio::Menu::new();
     extra.append(Some(i18n::tr("refresh")), Some("win.refresh"));
+    extra.append(Some(i18n::tr("embedded_terminal")), Some("win.embedded-terminal"));
+    extra.append(Some(i18n::tr("terminal_cd")), Some("win.terminal-cd"));
     extra.append(Some(i18n::tr("open_terminal")), Some("win.open-terminal"));
+    extra.append(Some(i18n::tr("indexed_search")), Some("win.indexed-search"));
+    extra.append(Some(i18n::tr("tagged_files")), Some("win.tagged-files"));
     menu.append_section(None, &extra);
 
     let help = gio::Menu::new();
@@ -235,7 +249,13 @@ impl AppState {
             let toolbar = adw::ToolbarView::new();
             toolbar.add_top_bar(&header);
             toolbar.add_top_bar(&tab_bar);
-            toolbar.set_content(Some(&body));
+            let terminal = crate::terminal::TerminalPanel::new();
+            let root_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            root_box.set_hexpand(true);
+            root_box.set_vexpand(true);
+            root_box.append(&body);
+            root_box.append(&terminal.widget);
+            toolbar.set_content(Some(&root_box));
 
             let toast_overlay = adw::ToastOverlay::new();
             toast_overlay.set_child(Some(&toolbar));
@@ -331,6 +351,7 @@ impl AppState {
                 actions: RefCell::new(HashMap::new()),
                 syncing: Cell::new(false),
                 history: RefCell::new(crate::undo::History::default()),
+                terminal,
             }
         });
 
@@ -1441,6 +1462,33 @@ impl AppState {
         self.add_simple("win.about", |app| {
             dialogs::show_about(&app.window);
         });
+
+        // --- new tools ---
+        self.add_simple("win.embedded-terminal", |app| app.toggle_terminal());
+        self.add_simple("win.terminal-cd", |app| {
+            if let Some(dir) = app.controlled_browser().and_then(|b| b.current_dir()) {
+                if !app.terminal.is_visible() {
+                    app.terminal.show(&dir);
+                } else {
+                    app.terminal.cd(&dir);
+                }
+            }
+        });
+        self.add_bool("win.show-permissions", false, |app, v| app.set_detail_column(0, v));
+        self.add_bool("win.show-owner", false, |app, v| app.set_detail_column(1, v));
+        self.add_bool("win.show-tags", false, |app, v| app.set_detail_column(2, v));
+        self.add_simple("win.select-invert", |app| {
+            if let Some(b) = app.controlled_browser() {
+                b.invert_selection();
+            }
+        });
+        self.add_simple("win.select-pattern", |app| app.select_pattern_dialog());
+        self.add_simple("win.tags", |app| app.tags_dialog());
+        self.add_simple("win.checksum", |app| app.checksum_dialog());
+        self.add_simple("win.create-link", |app| app.create_links());
+        self.add_simple("win.copy-name", |app| app.copy_names());
+        self.add_simple("win.indexed-search", |app| app.indexed_search_dialog());
+        self.add_simple("win.tagged-files", |app| app.tagged_files_dialog());
     }
 
     fn cycle_tab(&self, delta: i32) {
@@ -1532,6 +1580,19 @@ impl AppState {
         set("win.empty-trash", trash);
         set("win.new-folder", !trash);
         set("win.compress", !trash && n > 0);
+        set("win.embedded-terminal", true);
+        set("win.terminal-cd", !trash);
+        set("win.show-permissions", true);
+        set("win.show-owner", true);
+        set("win.show-tags", true);
+        set("win.select-invert", visible > 0);
+        set("win.select-pattern", visible > 0);
+        set("win.tags", n > 0);
+        set("win.checksum", n > 0);
+        set("win.create-link", !trash && n > 0);
+        set("win.copy-name", n > 0);
+        set("win.indexed-search", true);
+        set("win.tagged-files", true);
         set(
             "win.extract",
             !trash
@@ -1550,6 +1611,22 @@ impl AppState {
 
     fn on_key_pressed(&self, keyval: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        // Keys typed into the embedded terminal go to the shell, except F4
+        // which hides the panel again.
+        if self.terminal.wants_keys(focus.as_ref()) {
+            if keyval == gdk::Key::F4 {
+                self.toggle_terminal();
+                return glib::Propagation::Stop;
+            }
+            if self.terminal.handle_key(keyval, state) {
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        }
+        if keyval == gdk::Key::F4 && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+            self.toggle_terminal();
+            return glib::Propagation::Stop;
+        }
         // Follow keyboard focus into the panel the user is working in, so
         // type-ahead / Enter / Escape act on the focused split panel.
         if let Some(b) = browser_under(focus.as_ref()) {
@@ -1616,8 +1693,248 @@ impl AppState {
         }
         glib::Propagation::Proceed
     }
+
+    // ---------------------------------------------------------------------
+    // Embedded terminal and extra tools
+    // ---------------------------------------------------------------------
+
+    fn toggle_terminal(&self) {
+        if self.terminal.is_visible() {
+            self.terminal.hide();
+            if let Some(b) = self.controlled_browser() {
+                b.root_grab_focus();
+            }
+        } else {
+            let dir = self
+                .controlled_browser()
+                .and_then(|b| b.current_dir())
+                .unwrap_or_else(glib::home_dir);
+            self.terminal.show(&dir);
+        }
+    }
+
+    fn set_detail_column(self: &Rc<Self>, which: u8, on: bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        match which {
+            0 => crate::browser::SHOW_PERMS.store(on, Relaxed),
+            1 => crate::browser::SHOW_OWNER.store(on, Relaxed),
+            _ => crate::browser::SHOW_TAGS.store(on, Relaxed),
+        }
+        let browsers: Vec<Rc<crate::browser::Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in browsers {
+            b.reload_columns();
+            if let Some(c) = b.companion() {
+                c.reload_columns();
+            }
+        }
+    }
+
+    fn select_pattern_dialog(self: &Rc<Self>) {
+        let Some(b) = self.controlled_browser() else { return };
+        let weak = Rc::downgrade(self);
+        dialogs::prompt_text(
+            &self.window,
+            i18n::tr("select_pattern"),
+            i18n::tr("select_pattern_hint"),
+            "*.txt",
+            i18n::tr("select"),
+            move |pattern| {
+                let Some(app) = weak.upgrade() else { return };
+                let n = b.select_pattern(pattern.trim());
+                app.toast(&i18n::selected_count(n));
+            },
+        );
+    }
+
+    fn tags_dialog(self: &Rc<Self>) {
+        let Some(b) = self.controlled_browser() else { return };
+        let sel = b.selected();
+        if sel.is_empty() {
+            self.toast(i18n::tr("select_first"));
+            return;
+        }
+        let paths: Vec<PathBuf> = sel.iter().map(|d| d.path.clone()).collect();
+        let current = crate::tags::get(&paths[0]);
+        let weak = Rc::downgrade(self);
+        let browser = b.clone();
+        dialogs::tags_dialog(
+            &self.window,
+            &current.tags.join("، "),
+            current.rating,
+            &crate::tags::all_tags(),
+            move |tags, rating| {
+                let meta = crate::tags::Meta {
+                    tags: crate::tags::parse_tags(&tags),
+                    rating,
+                };
+                let Some(app) = weak.upgrade() else { return };
+                match crate::tags::set_many(&paths, &meta) {
+                    Ok(()) => {
+                        app.toast(i18n::tr("tags_saved"));
+                        browser.reload_columns();
+                    }
+                    Err(e) => app.toast(&format!("{}: {e}", i18n::tr("error"))),
+                }
+            },
+        );
+    }
+
+    fn checksum_dialog(self: &Rc<Self>) {
+        let Some(b) = self.controlled_browser() else { return };
+        let files: Vec<FileDataLite> = b
+            .selected()
+            .into_iter()
+            .filter(|d| !d.is_dir)
+            .map(|d| FileDataLite { name: d.name, path: d.path })
+            .collect();
+        if files.is_empty() {
+            self.toast(i18n::tr("select_file_first"));
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut out = String::new();
+            for f in files {
+                match crate::details::sha256_of(&f.path) {
+                    Ok(sum) => out.push_str(&format!("{}  {}\n", sum, f.name)),
+                    Err(e) => out.push_str(&format!("{e}  {}\n", f.name)),
+                }
+            }
+            let _ = tx.send(out);
+        });
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(std::time::Duration::from_millis(50), move || match rx.try_recv() {
+            Ok(text) => {
+                if let Some(app) = weak.upgrade() {
+                    dialogs::show_text(&app.window, i18n::tr("checksum"), text.trim_end());
+                }
+                glib::ControlFlow::Break
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+            Err(_) => glib::ControlFlow::Break,
+        });
+    }
+
+    fn create_links(self: &Rc<Self>) {
+        let Some(b) = self.controlled_browser() else { return };
+        let Some(dir) = b.current_dir() else { return };
+        if b.is_trash() {
+            return;
+        }
+        let targets: Vec<PathBuf> = b.selected().into_iter().map(|d| d.path).collect();
+        if targets.is_empty() {
+            return;
+        }
+        match crate::details::create_links(&dir, &targets, i18n::tr("link_suffix")) {
+            Ok(made) => {
+                b.refresh_with_selection(made.first().cloned());
+                self.toast(i18n::tr("link_created"));
+            }
+            Err(e) => self.toast(&format!("{}: {e}", i18n::tr("error"))),
+        }
+    }
+
+    fn copy_names(self: &Rc<Self>) {
+        let Some(b) = self.controlled_browser() else { return };
+        let names: Vec<String> = b.selected().into_iter().map(|d| d.name).collect();
+        if names.is_empty() {
+            return;
+        }
+        if let Some(display) = gdk::Display::default() {
+            display.clipboard().set_text(&names.join("\n"));
+            self.toast(i18n::tr("names_copied"));
+        }
+    }
+
+    fn open_search_hit(self: &Rc<Self>, path: &Path) {
+        let Some(b) = self.controlled_browser() else { return };
+        if path.is_dir() {
+            b.navigate(Location::Local(path.to_path_buf()), true);
+        } else if let Some(parent) = path.parent() {
+            b.navigate(Location::Local(parent.to_path_buf()), true);
+            b.refresh_with_selection(Some(path.to_path_buf()));
+        }
+        self.window.present();
+    }
+
+    fn indexed_search_dialog(self: &Rc<Self>) {
+        crate::indexsearch::ensure_index(std::time::Duration::from_secs(600));
+        let weak = Rc::downgrade(self);
+        dialogs::search_window(
+            &self.window,
+            i18n::tr("indexed_search"),
+            i18n::tr("indexed_search_hint"),
+            |query| {
+                crate::indexsearch::search(query, 300)
+                    .into_iter()
+                    .map(|e| (e.path, String::new()))
+                    .collect()
+            },
+            || {
+                let (n, building) = crate::indexsearch::status();
+                if building {
+                    format!("{} ({n})", i18n::tr("indexing"))
+                } else {
+                    i18n::indexed_count(n)
+                }
+            },
+            move |path| {
+                if let Some(app) = weak.upgrade() {
+                    app.open_search_hit(&path);
+                }
+            },
+        );
+    }
+
+    fn tagged_files_dialog(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        let tags = crate::tags::all_tags();
+        let hint = if tags.is_empty() {
+            i18n::tr("no_tags_yet").to_string()
+        } else {
+            format!("{}: {}", i18n::tr("tags"), tags.join("، "))
+        };
+        dialogs::search_window(
+            &self.window,
+            i18n::tr("tagged_files"),
+            &hint,
+            |query| {
+                let q = query.trim();
+                let (tag, min) = if let Some(rest) = q.strip_prefix("★") {
+                    ("", rest.chars().count().max(1) as u8)
+                } else if q.chars().all(|c| c == '★') && !q.is_empty() {
+                    ("", q.chars().count() as u8)
+                } else {
+                    (q, 0)
+                };
+                let mut rows: Vec<(PathBuf, String)> = crate::tags::paths_with_tag(tag, min)
+                    .into_iter()
+                    .filter(|(p, _)| p.exists())
+                    .map(|(p, m)| (p, m.badge()))
+                    .collect();
+                if q.is_empty() {
+                    rows = crate::tags::paths_with_tag("", 0)
+                        .into_iter()
+                        .filter(|(p, _)| p.exists())
+                        .map(|(p, m)| (p, m.badge()))
+                        .collect();
+                }
+                rows
+            },
+            || String::new(),
+            move |path| {
+                if let Some(app) = weak.upgrade() {
+                    app.open_search_hit(&path);
+                }
+            },
+        );
+    }
 }
 
+struct FileDataLite {
+    name: String,
+    path: PathBuf,
+}
 /// GtkApplicationWindow exposes its own actions under the "win." prefix, so
 /// actions must be registered under their bare name.
 fn register_action_name(name: &'static str) -> &'static str {

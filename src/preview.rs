@@ -7,6 +7,7 @@ use gtk::gdk;
 use gtk::gio;
 use gtk::prelude::*;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::io::Read;
 
 pub struct Preview {
@@ -20,6 +21,9 @@ pub struct Preview {
     text_scroll: gtk::ScrolledWindow,
     text_label: gtk::Label,
     meta: gtk::Label,
+    /// Bumped on every update so a finished background render of an older
+    /// selection does not replace the current preview.
+    generation: std::rc::Rc<std::cell::Cell<u64>>,
 }
 
 const MAX_TEXT_PREVIEW: u64 = 96 * 1024;
@@ -125,6 +129,7 @@ impl Preview {
             text_scroll,
             text_label,
             meta,
+            generation: std::rc::Rc::new(std::cell::Cell::new(0)),
         };
         preview.clear();
         preview
@@ -142,6 +147,7 @@ impl Preview {
     }
 
     pub fn update(&self, selected: &[FileData]) {
+        self.generation.set(self.generation.get().wrapping_add(1));
         match selected.len() {
             0 => self.clear(),
             1 => self.show_single(&selected[0]),
@@ -191,6 +197,15 @@ impl Preview {
             lines.push(format!("{}: {}", i18n::tr("preview_modified"), model::format_mtime_long(d.mtime)));
             lines.push(format!("{}: {}", i18n::tr("preview_location"), d.path.to_string_lossy()));
         }
+        if !d.is_trash {
+            let meta = crate::tags::get(&d.path);
+            if !meta.tags.is_empty() {
+                lines.push(format!("{}: {}", i18n::tr("tags"), meta.tags.join("، ")));
+            }
+            if meta.rating > 0 {
+                lines.push(format!("{}: {}", i18n::tr("rating"), crate::tags::stars(meta.rating)));
+            }
+        }
         if d.is_symlink {
             if let Ok(target) = fs::read_link(&d.path) {
                 lines.push(format!("{}: {}", i18n::tr("preview_symlink"), target.to_string_lossy()));
@@ -226,6 +241,51 @@ impl Preview {
                     lines.push(format!("({})", i18n::tr("preview_truncated")));
                 }
                 self.meta.set_text(&lines.join("\n"));
+                return;
+            }
+        }
+
+        // PDF and video previews: render the first page / a frame in the
+        // background with pdftoppm or ffmpeg.
+        if !d.is_dir && !d.is_trash && d.path.is_file() {
+            let kind = if d.mime == "application/pdf" {
+                Some(RenderKind::Pdf)
+            } else if d.mime.starts_with("video/") {
+                Some(RenderKind::Video)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                self.set_icon(&d.icon_name);
+                self.meta.set_text(&lines.join("
+"));
+                let generation = self.generation.get();
+                let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
+                let src = d.path.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(render_preview(&src, kind));
+                });
+                let picture = self.picture.clone();
+                let stack = self.stack.clone();
+                let current = self.generation.clone();
+                gtk::glib::timeout_add_local(std::time::Duration::from_millis(60), move || {
+                    if current.get() != generation {
+                        return gtk::glib::ControlFlow::Break;
+                    }
+                    match rx.try_recv() {
+                        Ok(Some(png)) => {
+                            if let Ok(texture) = gdk::Texture::from_filename(&png) {
+                                picture.set_paintable(Some(&texture));
+                                stack.set_visible_child_name("image");
+                            }
+                            gtk::glib::ControlFlow::Break
+                        }
+                        Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            gtk::glib::ControlFlow::Break
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+                    }
+                });
                 return;
             }
         }
@@ -322,4 +382,109 @@ fn read_text_preview(path: &std::path::Path) -> Option<(String, bool)> {
         text = text.chars().take(MAX_TEXT_CHARS).collect();
     }
     Some((text, truncated_bytes || truncated_chars))
+}
+
+#[derive(Clone, Copy)]
+enum RenderKind {
+    Pdf,
+    Video,
+}
+
+fn preview_cache_dir() -> PathBuf {
+    gtk::glib::user_cache_dir().join("parvaz").join("previews")
+}
+
+fn cache_key(path: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.hash(&mut h);
+    if let Ok(meta) = fs::metadata(path) {
+        meta.len().hash(&mut h);
+        if let Ok(m) = meta.modified() {
+            m.hash(&mut h);
+        }
+    }
+    format!("{:016x}", h.finish())
+}
+
+/// Render a PDF page or video frame to a cached PNG. Returns the PNG path.
+fn render_preview(path: &Path, kind: RenderKind) -> Option<PathBuf> {
+    let dir = preview_cache_dir();
+    fs::create_dir_all(&dir).ok()?;
+    let key = cache_key(path);
+    let out = dir.join(format!("{key}.png"));
+    if out.is_file() {
+        return Some(out);
+    }
+    let status = match kind {
+        RenderKind::Pdf => {
+            let prefix = dir.join(&key);
+            std::process::Command::new("pdftoppm")
+                .args(["-f", "1", "-l", "1", "-png", "-singlefile", "-scale-to", "640"])
+                .arg(path)
+                .arg(&prefix)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+        }
+        RenderKind::Video => std::process::Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-ss", "1"])
+            .arg("-i")
+            .arg(path)
+            .args(["-frames:v", "1", "-vf", "scale=640:-2"])
+            .arg(&out)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status(),
+    };
+    match status {
+        Ok(st) if st.success() && out.is_file() => Some(out),
+        _ => {
+            // Very short videos: retry from the first frame.
+            if matches!(kind, RenderKind::Video) {
+                let st = std::process::Command::new("ffmpeg")
+                    .args(["-y", "-loglevel", "error"])
+                    .arg("-i")
+                    .arg(path)
+                    .args(["-frames:v", "1", "-vf", "scale=640:-2"])
+                    .arg(&out)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                if matches!(st, Ok(s) if s.success()) && out.is_file() {
+                    return Some(out);
+                }
+            }
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn renders_pdf_first_page() {
+        let dir = std::env::temp_dir().join(format!("parvaz-pdf-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join("doc.pdf");
+        // Minimal valid one-page PDF.
+        let body = "%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj
+xref
+0 4
+0000000000 65535 f 
+trailer<</Size 4/Root 1 0 R>>
+startxref
+0
+%%EOF
+";
+        fs::write(&pdf, body).unwrap();
+        let png = render_preview(&pdf, RenderKind::Pdf).expect("pdftoppm renders");
+        assert!(fs::metadata(&png).unwrap().len() > 100);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
