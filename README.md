@@ -54,6 +54,19 @@
 | Select all | `Ctrl+A` |
 | Keyboard shortcuts / quit | `F1` / `Ctrl+Q` |
 
+### Prebuilt releases
+
+Every release is built and tested on Arch Linux by GitHub Actions (`.github/workflows/release.yml`) and published on the [Releases](https://github.com/TheGreatAzizi/Parvaz-File-Manager/releases) page with a SHA-256 checksum. To install the latest binary tarball per-user:
+
+```sh
+sudo pacman -S --needed gtk4 libadwaita
+tar -xzf parvaz-<version>-x86_64-linux.tar.gz -C ~/.local --strip-components=1
+```
+
+Make sure `~/.local/bin` is in your `PATH`, then launch **Parvaz** from your application launcher or run `parvaz`.
+
+**Cutting a new release:** bump `version` in `Cargo.toml`, commit, then push a matching tag — for example `git tag v0.2.0 && git push origin v0.2.0` — or run the **Release** workflow manually from the Actions tab (it reads the version from `Cargo.toml` and creates the tag and release for you).
+
 ### Build from source
 
 On Arch Linux install the prerequisites, then build:
@@ -156,6 +169,19 @@ Parvaz is free software: you can redistribute it and/or modify it under the term
 | انتقال به زباله‌دان / حذف همیشگی | `Delete` / `Shift+Delete` |
 | گزینش همه | `Ctrl+A` |
 | راهنمای میان‌برها / خروج | `F1` / `Ctrl+Q` |
+
+### نسخه‌های آماده (Releases)
+
+هر نسخه توسط GitHub Actions روی آرچ لینوکس ساخته و آزموده می‌شود (`.github/workflows/release.yml`) و همراه با چکیدهٔ SHA-256 در صفحهٔ [Releases](https://github.com/TheGreatAzizi/Parvaz-File-Manager/releases) منتشر می‌شود. برای نصب بستهٔ دودویی آخرین نسخه به‌صورت کاربری:
+
+```sh
+sudo pacman -S --needed gtk4 libadwaita
+tar -xzf parvaz-<version>-x86_64-linux.tar.gz -C ~/.local --strip-components=1
+```
+
+مطمئن شوید `~/.local/bin` در `PATH` شما قرار دارد، سپس **پرواز** را از فهرست برنامه‌ها اجرا کنید یا در پایانه `parvaz` را بزنید.
+
+**انتشار نسخهٔ تازه:** مقدار `version` را در `Cargo.toml` بالا ببرید، کامیت کنید و برچسب متناظر را push کنید — مثلاً `git tag v0.2.0 && git push origin v0.2.0` — یا از زبانهٔ Actions گردش‌کار **Release** را دستی اجرا کنید (نسخه را از `Cargo.toml` می‌خواند و برچسب و انتشار را خودش می‌سازد).
 
 ### ساخت از کد
 
