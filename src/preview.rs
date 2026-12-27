@@ -483,6 +483,17 @@ startxref
 %%EOF
 ";
         fs::write(&pdf, body).unwrap();
+        if std::process::Command::new("pdftoppm")
+            .arg("-v")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_err()
+        {
+            // poppler-utils is optional; the release image may not have it.
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
         let png = render_preview(&pdf, RenderKind::Pdf).expect("pdftoppm renders");
         assert!(fs::metadata(&png).unwrap().len() > 100);
         let _ = fs::remove_dir_all(&dir);
