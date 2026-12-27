@@ -104,7 +104,7 @@ sha256sum -c parvaz-<version>-x86_64-linux.tar.gz.sha256
 tar -xzf parvaz-<version>-x86_64-linux.tar.gz -C ~/.local --strip-components=1
 ```
 
-Replace `<version>` with the release number (for example `0.1.0`). The archive contains `bin/parvaz`, the desktop entry, the scalable icon, `LICENSE` and this README. Make sure `~/.local/bin` is in your `PATH`, then launch **Parvaz** from your application launcher or run `parvaz`.
+Replace `<version>` with the release number (for example `0.2.0`). The archive contains `bin/parvaz`, the desktop entry, the scalable icon, `LICENSE` and this README. Make sure `~/.local/bin` is in your `PATH`, then launch **Parvaz** from your application launcher or run `parvaz`.
 
 For USB drives, partitions and phones in the sidebar, also install the optional device stack:
 
