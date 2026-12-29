@@ -16,6 +16,7 @@ mod fileops;
 mod i18n;
 mod model;
 mod openwith;
+mod overview;
 mod prefs;
 mod preview;
 mod properties;

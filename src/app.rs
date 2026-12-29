@@ -377,6 +377,8 @@ impl AppState {
                 for (i, raw) in saved.iter().enumerate() {
                     let loc = if raw == "trash" {
                         Some(Location::Trash)
+                    } else if raw == "computer" {
+                        Some(Location::Computer)
                     } else {
                         let p = PathBuf::from(raw);
                         if p.is_dir() {
@@ -837,6 +839,14 @@ impl AppState {
         }
     }
 
+    /// Redraw any open "This PC" overviews after devices/mounts changed.
+    pub fn refresh_overviews(&self) {
+        let list: Vec<Rc<Browser>> = self.browsers.borrow().values().cloned().collect();
+        for b in list {
+            b.refresh_overview();
+        }
+    }
+
     pub fn navigate_active(&self, loc: Location) {
         if let Some(b) = self.controlled_browser() {
             b.navigate(loc, true);
@@ -899,6 +909,7 @@ impl AppState {
             let Some(browser) = browsers.get(&key) else { continue };
             let raw = match browser.current_location() {
                 Location::Trash => "trash".to_string(),
+                Location::Computer => "computer".to_string(),
                 Location::Local(p) => p.to_string_lossy().to_string(),
             };
             if selected.as_ref().map(|s| s.as_ptr()) == Some(page.as_ptr()) {
@@ -1573,6 +1584,7 @@ impl AppState {
             return;
         };
         let trash = b.is_trash();
+        let computer = b.is_computer();
         let selected = b.selected();
         let n = selected.len();
         let any_file = selected.iter().any(|d| !d.is_dir);
@@ -1593,10 +1605,10 @@ impl AppState {
         set("win.prev-tab", true);
         set("win.quit", true);
         set("win.location", true);
-        set("win.search", true);
+        set("win.search", !computer);
         set("win.back", b.can_go_back());
         set("win.forward", b.can_go_forward());
-        set("win.up", !trash);
+        set("win.up", !trash && !computer);
         set("win.refresh", true);
         set("win.select-all", visible > 0);
         set("win.show-hidden", true);
@@ -1615,10 +1627,10 @@ impl AppState {
         set("win.open", !trash && n > 0);
         set("win.open-with", !trash && any_file);
         set("win.open-tab", !trash && n > 0);
-        set("win.open-terminal", !trash);
+        set("win.open-terminal", !trash && !computer);
         set("win.copy", !trash && n > 0);
         set("win.cut", !trash && n > 0);
-        set("win.paste", !trash && has_clip);
+        set("win.paste", !trash && !computer && has_clip);
         set("win.copy-path", n > 0);
         set("win.duplicate", !trash && n > 0);
         set("win.rename", !trash && n == 1);
@@ -1629,10 +1641,10 @@ impl AppState {
         set("win.delete", n > 0);
         set("win.restore", trash && n > 0);
         set("win.empty-trash", trash);
-        set("win.new-folder", !trash);
+        set("win.new-folder", !trash && !computer);
         set("win.compress", !trash && n > 0);
         set("win.embedded-terminal", true);
-        set("win.terminal-cd", !trash);
+        set("win.terminal-cd", !trash && !computer);
         set("win.show-permissions", true);
         set("win.show-owner", true);
         set("win.show-tags", true);
@@ -1651,7 +1663,7 @@ impl AppState {
                     .iter()
                     .any(|d| !d.is_dir && crate::archive::kind_of(&d.name).is_some()),
         );
-        set("win.new-file", !trash);
+        set("win.new-file", !trash && !computer);
         // The split-view checkmark follows the controlled panel.
         self.set_action_state("win.split", &b.is_split().to_variant());
     }

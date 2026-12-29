@@ -42,6 +42,129 @@ pub struct BlockDevice {
     pub hint_system: bool,
 }
 
+/// Broad category used by the sidebar and the "This PC" overview to group
+/// devices like a desktop file manager.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceClass {
+    Internal,
+    Removable,
+    Optical,
+    Phone,
+    Camera,
+    Network,
+    Other,
+}
+
+impl DeviceClass {
+    /// Display order of device sections in the "This PC" overview.
+    pub fn section_order(self) -> u8 {
+        match self {
+            DeviceClass::Internal => 0,
+            DeviceClass::Removable => 1,
+            DeviceClass::Optical => 2,
+            DeviceClass::Phone | DeviceClass::Camera => 3,
+            DeviceClass::Network => 4,
+            DeviceClass::Other => 5,
+        }
+    }
+
+    /// Bilingual section heading key for this device category.
+    pub fn section_key(self) -> &'static str {
+        match self {
+            DeviceClass::Internal => "drives",
+            DeviceClass::Removable => "removable_devices",
+            DeviceClass::Optical => "optical_drives",
+            DeviceClass::Phone | DeviceClass::Camera => "phones_cameras",
+            DeviceClass::Network => "network_locations",
+            DeviceClass::Other => "other_devices",
+        }
+    }
+}
+
+/// Filesystem capacity and free-space numbers for a mounted location.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiskUsage {
+    pub total: u64,
+    pub used: u64,
+    pub free: u64,
+    /// Space available to unprivileged users (statvfs `f_bavail`).
+    pub available: u64,
+}
+
+impl DiskUsage {
+    /// Used capacity as a rounded percentage (0-100).
+    pub fn used_percent(&self) -> u8 {
+        if self.total == 0 {
+            return 0;
+        }
+        let pct = (self.used as u128 * 100 + self.total as u128 / 2) / self.total as u128;
+        pct.min(100) as u8
+    }
+
+    pub fn used_fraction(&self) -> f64 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.used as f64 / self.total as f64).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Query capacity and free space for the filesystem containing `path`.
+/// Returns `None` for pseudo filesystems, inaccessible paths and platforms
+/// without a total-size attribute, so callers can hide the usage bar.
+#[cfg(unix)]
+pub fn disk_usage(path: &Path) -> Option<DiskUsage> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return None;
+    }
+    let unit = if st.f_frsize > 0 {
+        st.f_frsize as u64
+    } else {
+        st.f_bsize as u64
+    };
+    let total = (st.f_blocks as u64).saturating_mul(unit);
+    if total == 0 {
+        return None;
+    }
+    let free = (st.f_bfree as u64).saturating_mul(unit).min(total);
+    let available = (st.f_bavail as u64).saturating_mul(unit).min(total);
+    Some(DiskUsage {
+        total,
+        used: total.saturating_sub(free),
+        free,
+        available,
+    })
+}
+
+#[cfg(not(unix))]
+pub fn disk_usage(path: &Path) -> Option<DiskUsage> {
+    let file = gio::File::for_path(path);
+    let info = file
+        .query_filesystem_info(
+            "filesystem::free,filesystem::size",
+            None::<&gio::Cancellable>,
+        )
+        .ok()?;
+    if !info.has_attribute("filesystem::free") || !info.has_attribute("filesystem::size") {
+        return None;
+    }
+    let total = info.attribute_uint64("filesystem::size");
+    if total == 0 {
+        return None;
+    }
+    let free = info.attribute_uint64("filesystem::free").min(total);
+    Some(DiskUsage {
+        total,
+        used: total.saturating_sub(free),
+        free,
+        available: free,
+    })
+}
+
 #[derive(Clone)]
 pub enum DeviceKind {
     /// Backed by GIO: an optional `Volume` (can be mounted) and/or a `Mount`
@@ -67,11 +190,39 @@ pub struct Device {
     /// Whether the user may safely unmount this device.
     pub can_unmount: bool,
     pub kind: DeviceKind,
+    pub class: DeviceClass,
+    /// Secondary line for cards: device node, filesystem or remote URI.
+    pub detail: String,
+    /// Capacity reported by UDisks2 or sysfs, when known.
+    pub size_bytes: Option<u64>,
 }
 
 impl Device {
     pub fn is_mounted(&self) -> bool {
         self.mount_path.is_some()
+    }
+
+    /// Capacity/free-space numbers for mounted local filesystems. Remote
+    /// mounts and phones/cameras are skipped because their statfs values are
+    /// either meaningless or can block while talking to the device.
+    pub fn usage(&self) -> Option<DiskUsage> {
+        if matches!(
+            self.class,
+            DeviceClass::Network | DeviceClass::Phone | DeviceClass::Camera
+        ) {
+            return None;
+        }
+        disk_usage(self.mount_path.as_deref()?)
+    }
+
+    /// Capacity for an unmounted drive/partition, when reported by UDisks2 or
+    /// sysfs.
+    pub fn unmounted_size(&self) -> Option<u64> {
+        if self.is_mounted() {
+            None
+        } else {
+            self.size_bytes
+        }
     }
 }
 
@@ -86,6 +237,155 @@ fn is_system_path(path: &Path) -> bool {
         || s == "/proc"
         || s == "/sys"
         || s == "/dev"
+}
+
+fn network_fs(fs: &str) -> bool {
+    matches!(
+        fs,
+        "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "sshfs" | "davfs" | "afp" | "9p"
+            | "ceph" | "glusterfs" | "fuse.sshfs" | "fuse.rclone" | "fuse.s3fs"
+            | "fuse.curlftpfs" | "fuse.davfs"
+    ) || fs.starts_with("fuse.sshfs")
+}
+
+fn mount_fs_type(path: &Path) -> Option<String> {
+    parse_mountinfo(&std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default())
+        .into_iter()
+        .find(|m| m.mount_point == path)
+        .map(|m| m.fs_type)
+}
+
+fn gvfs_component(path: &Path) -> Option<String> {
+    let gvfs = glib::user_runtime_dir().join("gvfs");
+    let rel = path.strip_prefix(&gvfs).ok()?;
+    match rel.components().next()? {
+        std::path::Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+        _ => None,
+    }
+}
+
+/// Turn a GVfs mount id into something friendlier for a subtitle.
+fn decode_gvfs_id(id: &str) -> String {
+    if let Some(rest) = id.strip_prefix("smb-share:") {
+        let mut server = "";
+        let mut share = "";
+        for part in rest.split(',') {
+            if let Some(v) = part.strip_prefix("server=") {
+                server = v;
+            }
+            if let Some(v) = part.strip_prefix("share=") {
+                share = v;
+            }
+        }
+        if !server.is_empty() {
+            return format!("smb://{server}/{share}");
+        }
+    }
+    id.to_string()
+}
+
+fn classify_gio(
+    volume: Option<&gio::Volume>,
+    mount: Option<&gio::Mount>,
+    path: Option<&Path>,
+    unix_dev: Option<&str>,
+) -> DeviceClass {
+    if let Some(p) = path {
+        if let Some(id) = gvfs_component(p) {
+            if id.starts_with("mtp:") {
+                return DeviceClass::Phone;
+            }
+            if id.starts_with("gphoto2:") {
+                return DeviceClass::Camera;
+            }
+            return DeviceClass::Network;
+        }
+        if mount_fs_type(p).map(|fs| network_fs(&fs)).unwrap_or(false) {
+            return DeviceClass::Network;
+        }
+    }
+    if let Some(root) = volume.and_then(|v| v.activation_root()) {
+        let uri = root.uri();
+        match uri.split(':').next().unwrap_or("") {
+            "mtp" => return DeviceClass::Phone,
+            "gphoto2" => return DeviceClass::Camera,
+            "smb" | "sftp" | "ftp" | "dav" | "davs" | "nfs" | "afp" | "network" => {
+                return DeviceClass::Network;
+            }
+            _ => {}
+        }
+    }
+    if let Some(v) = volume {
+        if v.identifier("class")
+            .map(|c| c.contains("network"))
+            .unwrap_or(false)
+        {
+            return DeviceClass::Network;
+        }
+    }
+    if let Some(dev) = unix_dev {
+        if dev.starts_with("/dev/sr") {
+            return DeviceClass::Optical;
+        }
+    }
+    let drive_removable = volume
+        .and_then(|v| v.drive())
+        .map(|d| d.is_removable() || d.is_media_removable() || d.can_eject())
+        .unwrap_or(false);
+    if drive_removable || mount.map(|m| m.can_eject()).unwrap_or(false) {
+        return DeviceClass::Removable;
+    }
+    if let Some(p) = path {
+        if p.starts_with("/run/media") || p.starts_with("/media") {
+            return DeviceClass::Removable;
+        }
+    }
+    if unix_dev.is_some() {
+        return DeviceClass::Internal;
+    }
+    DeviceClass::Other
+}
+
+fn gio_detail(
+    volume: Option<&gio::Volume>,
+    path: Option<&Path>,
+    unix_dev: Option<&str>,
+    class: DeviceClass,
+) -> String {
+    if let Some(dev) = unix_dev {
+        return dev.to_string();
+    }
+    if matches!(class, DeviceClass::Phone | DeviceClass::Camera) {
+        if let Some(p) = path {
+            if let Some(id) = gvfs_component(p) {
+                if id.starts_with("mtp:") {
+                    return "MTP".to_string();
+                }
+                if id.starts_with("gphoto2:") {
+                    return "PTP".to_string();
+                }
+            }
+        }
+        return if class == DeviceClass::Phone {
+            "MTP".to_string()
+        } else {
+            "PTP".to_string()
+        };
+    }
+    if let Some(root) = volume.and_then(|v| v.activation_root()) {
+        let uri = root.uri().to_string();
+        if !uri.is_empty() && !uri.starts_with("file:") {
+            return uri;
+        }
+    }
+    if class == DeviceClass::Network {
+        if let Some(p) = path {
+            if let Some(id) = gvfs_component(p) {
+                return decode_gvfs_id(&id);
+            }
+        }
+    }
+    String::new()
 }
 
 /// Enumerate GIO mounts + volumes (must run on the main thread).
@@ -132,6 +432,8 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
         }
         mounted_paths.insert(root.clone());
         let can_unmount = !is_system_path(&root) && (mount.can_unmount() || volume.is_some());
+        let class = classify_gio(volume.as_ref(), Some(&mount), Some(&root), unix_dev.as_deref());
+        let detail = gio_detail(volume.as_ref(), Some(&root), unix_dev.as_deref(), class);
         out.push(Device {
             label,
             tooltip: tip,
@@ -142,6 +444,9 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
                 volume,
                 mount: Some(mount),
             },
+            class,
+            detail,
+            size_bytes: None,
         });
     }
 
@@ -190,6 +495,8 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
             tip.push_str(&format!("\n{}: {dev}", i18n::tr("device")));
         }
         let can_unmount = mount_path.as_ref().map(|p| !is_system_path(p)).unwrap_or(false);
+        let class = classify_gio(Some(&volume), mnt.as_ref(), mount_path.as_deref(), unix_dev.as_deref());
+        let detail = gio_detail(Some(&volume), mount_path.as_deref(), unix_dev.as_deref(), class);
         out.push(Device {
             label: name,
             tooltip: tip,
@@ -200,6 +507,9 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
                 volume: Some(volume),
                 mount: mnt,
             },
+            class,
+            detail,
+            size_bytes: None,
         });
     }
 
@@ -208,7 +518,19 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
 
 fn block_to_device(block: &BlockDevice) -> Device {
     let mounted = block.mount_points.first().cloned();
-    let icon_name = if block.removable || block.ejectable {
+    let optical = block.fs_type == "iso9660"
+        || block.fs_type == "udf"
+        || block.device.starts_with("/dev/sr");
+    let class = if optical {
+        DeviceClass::Optical
+    } else if block.removable || block.ejectable {
+        DeviceClass::Removable
+    } else {
+        DeviceClass::Internal
+    };
+    let icon_name = if optical {
+        "media-optical-symbolic"
+    } else if block.removable || block.ejectable {
         "drive-removable-media-symbolic"
     } else {
         "drive-harddisk-symbolic"
@@ -227,6 +549,11 @@ fn block_to_device(block: &BlockDevice) -> Device {
     }
     // System partitions (/, /boot, ...) must never be unmounted from here.
     let can_unmount = mounted.is_some() && !block.hint_system && !is_system_path(mounted.as_deref().unwrap_or(Path::new("/")));
+    let detail = if block.fs_type.is_empty() {
+        block.device.clone()
+    } else {
+        format!("{} · {}", block.device, block.fs_type)
+    };
     Device {
         label: block.label.clone(),
         tooltip: tip,
@@ -236,6 +563,9 @@ fn block_to_device(block: &BlockDevice) -> Device {
         kind: DeviceKind::UDisks {
             object_path: block.object_path.clone(),
         },
+        class,
+        detail,
+        size_bytes: (block.size > 0).then_some(block.size),
     }
 }
 
@@ -454,6 +784,19 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
             tip.push_str(&format!(" ({})", human_size(sectors * 512)));
         }
         let can_unmount = mount_path.is_some();
+        let class = if optical {
+            DeviceClass::Optical
+        } else if parent_removable {
+            DeviceClass::Removable
+        } else {
+            DeviceClass::Internal
+        };
+        let fs_type = dev_mounts.first().map(|m| m.fs_type.clone()).unwrap_or_default();
+        let detail = if fs_type.is_empty() {
+            dev.clone()
+        } else {
+            format!("{dev} · {fs_type}")
+        };
         out.push(Device {
             label,
             tooltip: tip,
@@ -461,11 +804,57 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
             mount_path,
             can_unmount,
             kind: DeviceKind::Kernel { device: dev },
+            class,
+            detail,
+            size_bytes: (sectors > 0).then_some(sectors.saturating_mul(512)),
+        });
+    }
+
+    // Network filesystems mounted by the kernel (NFS, CIFS, sshfs, ...) that
+    // GIO did not surface as volumes still belong in This PC's connections.
+    let gvfs = glib::user_runtime_dir().join("gvfs");
+    let mut seen_net: HashSet<PathBuf> = HashSet::new();
+    for m in &mounts {
+        if pseudo_fs(&m.fs_type) || !network_fs(&m.fs_type) {
+            continue;
+        }
+        if known_mounts.contains(&m.mount_point)
+            || seen_net.contains(&m.mount_point)
+            || m.mount_point.starts_with(&gvfs)
+            || out.iter().any(|d| d.mount_path.as_deref() == Some(m.mount_point.as_path()))
+        {
+            continue;
+        }
+        seen_net.insert(m.mount_point.clone());
+        let label = m
+            .mount_point
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| m.source.clone());
+        let mut tip = i18n::mounted_at(&m.mount_point.to_string_lossy());
+        if !m.source.is_empty() {
+            tip.push_str(&format!("\n{}: {}", i18n::tr("device"), m.source));
+        }
+        let detail = if m.source.is_empty() {
+            m.fs_type.clone()
+        } else {
+            format!("{} · {}", m.source, m.fs_type)
+        };
+        out.push(Device {
+            label,
+            tooltip: tip,
+            icon: gio::ThemedIcon::new("folder-remote-symbolic").upcast(),
+            mount_path: Some(m.mount_point.clone()),
+            can_unmount: false,
+            kind: DeviceKind::Kernel { device: String::new() },
+            class: DeviceClass::Network,
+            detail,
+            size_bytes: None,
         });
     }
 
     // Phones / cameras exposed by GVfs under /run/user/<uid>/gvfs.
-    let gvfs = glib::user_runtime_dir().join("gvfs");
     if let Ok(rd) = std::fs::read_dir(&gvfs) {
         for e in rd.flatten() {
             let path = e.path();
@@ -485,6 +874,11 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
                 .map(|(_, h)| h.trim_matches(['[', ']']).to_string())
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| fallback.to_string());
+            let (class, detail) = if fname.starts_with("mtp:") {
+                (DeviceClass::Phone, "MTP")
+            } else {
+                (DeviceClass::Camera, "PTP")
+            };
             out.push(Device {
                 label,
                 tooltip: i18n::mounted_at(&path.to_string_lossy()),
@@ -492,6 +886,9 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
                 mount_path: Some(path),
                 can_unmount: true,
                 kind: DeviceKind::Kernel { device: String::new() },
+                class,
+                detail: detail.to_string(),
+                size_bytes: None,
             });
         }
     }
@@ -522,6 +919,11 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
             }
             let bus = read_trim(&d.join("busnum"));
             let devnum = read_trim(&d.join("devnum"));
+            let detail = if bus.is_empty() {
+                "USB · MTP/PTP".to_string()
+            } else {
+                format!("USB {bus}:{devnum} · MTP/PTP")
+            };
             out.push(Device {
                 label: product,
                 tooltip: i18n::tr("phone_not_mounted").to_string(),
@@ -529,6 +931,9 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
                 mount_path: None,
                 can_unmount: false,
                 kind: DeviceKind::Kernel { device: format!("usb:{bus},{devnum}") },
+                class: DeviceClass::Phone,
+                detail,
+                size_bytes: None,
             });
         }
     }
@@ -684,6 +1089,35 @@ pub fn list_devices(blocks: &[BlockDevice]) -> Vec<Device> {
             mounted_paths.insert(mp.clone());
         }
         out.push(block_to_device(block));
+    }
+    // Attach UDisks2 capacity/filesystem details to GIO devices representing
+    // the same block device or mounted filesystem; GIO's volume API does not
+    // expose capacity, and GIO may surface an unmounted USB partition without
+    // its filesystem type.
+    for dev in &mut out {
+        let b = blocks.iter().find(|b| {
+            b.device == dev.detail
+                || (dev.mount_path.is_some()
+                    && b.mount_points.iter().any(|p| Some(p.as_path()) == dev.mount_path.as_deref()))
+        });
+        let Some(b) = b else { continue };
+        if dev.size_bytes.is_none() && b.size > 0 {
+            dev.size_bytes = Some(b.size);
+        }
+        if dev.detail.is_empty() || dev.detail == b.device {
+            dev.detail = if b.fs_type.is_empty() {
+                b.device.clone()
+            } else {
+                format!("{} · {}", b.device, b.fs_type)
+            };
+        }
+        if b.fs_type == "iso9660" || b.fs_type == "udf" {
+            dev.class = DeviceClass::Optical;
+        } else if b.removable || b.ejectable {
+            if matches!(dev.class, DeviceClass::Internal | DeviceClass::Other) {
+                dev.class = DeviceClass::Removable;
+            }
+        }
     }
     let mut known_devices = gio_unix_devices.clone();
     for b in blocks {
@@ -1382,5 +1816,100 @@ mod tests {
         assert_eq!(blocks[1].label, "Internal SSD (sda2)");
         assert!(blocks[1].mount_points.is_empty());
         assert!(!blocks[1].removable);
+    }
+
+    #[test]
+    fn disk_usage_percent_rounding_and_clamping() {
+        let half = DiskUsage { total: 200, used: 50, free: 150, available: 140 };
+        assert_eq!(half.used_percent(), 25);
+        assert!((half.used_fraction() - 0.25).abs() < f64::EPSILON);
+
+        let rounding = DiskUsage { total: 3, used: 1, free: 2, available: 2 };
+        assert_eq!(rounding.used_percent(), 33);
+        let odd = DiskUsage { total: 200, used: 1, free: 199, available: 199 };
+        assert_eq!(odd.used_percent(), 1);
+
+        let empty = DiskUsage { total: 0, used: 0, free: 0, available: 0 };
+        assert_eq!(empty.used_percent(), 0);
+        assert_eq!(empty.used_fraction(), 0.0);
+
+        let over = DiskUsage { total: 100, used: 150, free: 0, available: 0 };
+        assert_eq!(over.used_percent(), 100);
+        assert_eq!(over.used_fraction(), 1.0);
+    }
+
+    #[test]
+    fn disk_usage_reads_a_real_filesystem() {
+        let usage = disk_usage(&std::env::temp_dir()).expect("temp filesystem should report usage");
+        assert!(usage.total > 0);
+        assert!(usage.used <= usage.total);
+        assert!(usage.available <= usage.total);
+        assert!(usage.used_percent() <= 100);
+    }
+
+    #[test]
+    fn network_and_gvfs_details() {
+        assert!(network_fs("nfs4"));
+        assert!(network_fs("fuse.sshfs"));
+        assert!(!network_fs("ext4"));
+        assert_eq!(
+            decode_gvfs_id("smb-share:server=nas,share=media"),
+            "smb://nas/media"
+        );
+        assert_eq!(decode_gvfs_id("mtp:host=phone"), "mtp:host=phone");
+    }
+
+    #[test]
+    fn device_class_sections_are_grouped_in_order() {
+        assert!(DeviceClass::Internal.section_order() < DeviceClass::Removable.section_order());
+        assert!(DeviceClass::Removable.section_order() < DeviceClass::Optical.section_order());
+        assert!(DeviceClass::Optical.section_order() < DeviceClass::Phone.section_order());
+        assert!(DeviceClass::Phone.section_order() < DeviceClass::Network.section_order());
+        assert!(DeviceClass::Network.section_order() < DeviceClass::Other.section_order());
+        assert_eq!(
+            DeviceClass::Phone.section_key(),
+            DeviceClass::Camera.section_key()
+        );
+        assert_eq!(DeviceClass::Internal.section_key(), "drives");
+    }
+
+    fn fake_device(class: DeviceClass, mount_path: Option<PathBuf>, size: Option<u64>) -> Device {
+        Device {
+            label: "Test".into(),
+            tooltip: "Test".into(),
+            icon: gio::ThemedIcon::new("drive-harddisk-symbolic").upcast(),
+            mount_path,
+            can_unmount: false,
+            kind: DeviceKind::Kernel { device: String::new() },
+            class,
+            detail: String::new(),
+            size_bytes: size,
+        }
+    }
+
+    #[test]
+    fn device_usage_skips_remote_and_portable_devices() {
+        let tmp = std::env::temp_dir();
+        assert!(fake_device(DeviceClass::Internal, Some(tmp.clone()), None).usage().is_some());
+        assert!(fake_device(DeviceClass::Removable, Some(tmp.clone()), None).usage().is_some());
+        for class in [DeviceClass::Network, DeviceClass::Phone, DeviceClass::Camera] {
+            assert!(
+                fake_device(class, Some(tmp.clone()), None).usage().is_none(),
+                "{class:?} should not call statvfs"
+            );
+        }
+        assert!(fake_device(DeviceClass::Internal, None, None).usage().is_none());
+    }
+
+    #[test]
+    fn unmounted_size_only_applies_when_no_mount_path() {
+        let unmounted = fake_device(DeviceClass::Removable, None, Some(64 * 1024 * 1024));
+        assert_eq!(unmounted.unmounted_size(), Some(64 * 1024 * 1024));
+        let mounted = fake_device(
+            DeviceClass::Removable,
+            Some(std::env::temp_dir()),
+            Some(64 * 1024 * 1024),
+        );
+        assert_eq!(mounted.unmounted_size(), None);
     }
 }

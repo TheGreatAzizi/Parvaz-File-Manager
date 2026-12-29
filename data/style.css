@@ -674,6 +674,216 @@ popover.parvaz-context-menu modelbutton:hover {
   opacity: 1;
 }
 
+/* ----- Disk usage bars --------------------------------------------------- */
+
+.parvaz-sidebar row.parvaz-sidebar-item .parvaz-sidebar-caption {
+  font-size: 0.72em;
+  font-weight: 400;
+  color: @parvaz_muted;
+  opacity: 1;
+}
+
+.parvaz-sidebar row.parvaz-sidebar-device.parvaz-device-unmounted .parvaz-sidebar-caption {
+  color: @parvaz_muted_2;
+  font-style: normal;
+  opacity: 1;
+}
+
+.parvaz-sidebar row.parvaz-sidebar-item:selected .parvaz-sidebar-caption {
+  color: alpha(@parvaz_accent_fg, 0.82);
+  opacity: 1;
+}
+
+progressbar.parvaz-usage-bar {
+  min-height: 4px;
+  padding: 0;
+  margin: 0;
+  background-color: transparent;
+  color: @parvaz_accent;
+}
+
+progressbar.parvaz-usage-bar > trough {
+  min-height: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background-color: @parvaz_surface_3;
+  background-image: none;
+  box-shadow: none;
+}
+
+progressbar.parvaz-usage-bar > trough > progress {
+  min-height: 4px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background-color: @parvaz_accent;
+  background-image: none;
+  box-shadow: none;
+}
+
+.parvaz-sidebar progressbar.parvaz-sidebar-usage {
+  margin-top: 2px;
+}
+
+.parvaz-sidebar row.parvaz-sidebar-item:selected progressbar.parvaz-sidebar-usage > trough {
+  background-color: alpha(@parvaz_accent_fg, 0.25);
+}
+
+.parvaz-sidebar row.parvaz-sidebar-item:selected progressbar.parvaz-sidebar-usage > trough > progress {
+  background-color: @parvaz_accent_fg;
+}
+
+/* ----- This PC overview -------------------------------------------------- */
+
+.parvaz-overview-scroll {
+  background-color: @parvaz_view_bg;
+  color: @parvaz_view_fg;
+}
+
+.parvaz-overview {
+  color: @parvaz_view_fg;
+}
+
+.parvaz-overview-hero {
+  padding: 18px 20px;
+  border-radius: 16px;
+  border: 1px solid @parvaz_border;
+  background-color: @parvaz_card;
+  color: @parvaz_card_fg;
+  box-shadow: 0 6px 18px @parvaz_shadow;
+}
+
+.parvaz-overview-hero-icon {
+  color: @parvaz_accent;
+  opacity: 1;
+}
+
+.parvaz-overview-title {
+  font-size: 1.45em;
+  font-weight: 800;
+  color: @parvaz_card_fg;
+}
+
+.parvaz-overview-subtitle {
+  font-size: 0.92em;
+  color: @parvaz_muted;
+  opacity: 1;
+}
+
+.parvaz-overview-section {
+  background-color: transparent;
+}
+
+.parvaz-overview-section-title {
+  font-size: 0.85em;
+  font-weight: 800;
+  color: @parvaz_muted;
+  opacity: 1;
+  padding: 0 2px;
+}
+
+.parvaz-overview-flow {
+  background-color: transparent;
+}
+
+.parvaz-overview-flow flowboxchild {
+  padding: 0;
+  background-color: transparent;
+}
+
+button.parvaz-overview-folder,
+button.parvaz-overview-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid @parvaz_border;
+  background-color: @parvaz_surface_1;
+  background-image: none;
+  color: @parvaz_fg;
+  box-shadow: none;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+button.parvaz-overview-folder:hover,
+button.parvaz-overview-card:hover {
+  background-color: @parvaz_hover;
+  border-color: @parvaz_border_strong;
+}
+
+button.parvaz-overview-folder:active,
+button.parvaz-overview-card:active {
+  background-color: @parvaz_hover_strong;
+}
+
+button.parvaz-overview-folder:focus,
+button.parvaz-overview-card:focus {
+  box-shadow: inset 0 0 0 2px @parvaz_accent;
+}
+
+.parvaz-overview-folder-icon {
+  color: @parvaz_accent;
+  opacity: 1;
+}
+
+.parvaz-overview-folder-label {
+  font-weight: 600;
+  color: @parvaz_fg;
+}
+
+.parvaz-overview-card-icon {
+  color: @parvaz_accent;
+  opacity: 1;
+}
+
+button.parvaz-overview-card.parvaz-device-unmounted .parvaz-overview-card-icon {
+  color: @parvaz_muted;
+  opacity: 0.9;
+}
+
+.parvaz-overview-card-title {
+  font-weight: 700;
+  color: @parvaz_fg;
+}
+
+button.parvaz-overview-card.parvaz-device-unmounted .parvaz-overview-card-title {
+  color: @parvaz_muted;
+  font-style: italic;
+}
+
+.parvaz-overview-card-detail {
+  font-size: 0.82em;
+  color: @parvaz_muted;
+  opacity: 1;
+}
+
+.parvaz-overview-card-caption {
+  font-size: 0.8em;
+  color: @parvaz_muted;
+  opacity: 1;
+}
+
+.parvaz-overview-card progressbar.parvaz-overview-usage-bar {
+  margin-top: 3px;
+  margin-bottom: 1px;
+}
+
+.parvaz-overview-empty {
+  padding: 26px 20px;
+  border-radius: 14px;
+  border: 1px dashed @parvaz_border;
+  background-color: @parvaz_surface_1;
+}
+
+.parvaz-overview-empty-icon {
+  color: @parvaz_muted;
+  opacity: 1;
+}
+
+.parvaz-overview-empty-title {
+  font-weight: 700;
+  color: @parvaz_fg;
+}
+
 /* ----- Preferences window ------------------------------------------------ */
 
 window.parvaz-preferences {

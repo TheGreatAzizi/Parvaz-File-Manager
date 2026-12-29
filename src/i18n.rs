@@ -76,6 +76,19 @@ fn en(key: &str) -> &'static str {
         "music" => "Music",
         "videos" => "Videos",
         "trash" => "Trash",
+        "computer" => "This PC",
+        // This PC overview
+        "folders" => "Folders",
+        "drives" => "Drives & partitions",
+        "removable_devices" => "Removable drives",
+        "optical_drives" => "Optical drives",
+        "phones_cameras" => "Phones & cameras",
+        "network_locations" => "Network locations",
+        "other_devices" => "Other devices",
+        "no_devices" => "No drives or devices found",
+        "no_devices_body" => "Connect a USB drive or phone, or mount a network share to see it here.",
+        "pc_subtitle" => "Drives, partitions, phones and network locations",
+        "not_mounted_short" => "Not mounted",
         // actions / menus
         "open" => "Open",
         "open_with" => "Open With…",
@@ -425,6 +438,18 @@ fn fa(key: &str) -> &'static str {
         "music" => "موسیقی",
         "videos" => "ویدیوها",
         "trash" => "زباله‌دان",
+        "computer" => "این رایانه",
+        "folders" => "پوشه‌ها",
+        "drives" => "درایوها و پارتیشن‌ها",
+        "removable_devices" => "درایوهای جداشدنی",
+        "optical_drives" => "درایوهای نوری",
+        "phones_cameras" => "تلفن‌ها و دوربین‌ها",
+        "network_locations" => "مکان‌های شبکه",
+        "other_devices" => "دستگاه‌های دیگر",
+        "no_devices" => "هیچ درایو یا دستگاهی یافت نشد",
+        "no_devices_body" => "برای دیدن اینجا، حافظهٔ USB یا تلفنی وصل کنید یا اشتراک شبکه‌ای را متصل کنید.",
+        "pc_subtitle" => "درایوها، پارتیشن‌ها، تلفن‌ها و مکان‌های شبکه",
+        "not_mounted_short" => "متصل نیست",
         "open" => "باز کردن",
         "open_with" => "باز کردن با…",
         "open_with_title" => "باز کردن با",
@@ -789,6 +814,27 @@ pub fn free_space(text: &str) -> String {
     match lang() {
         Lang::En => format!("{text} free"),
         Lang::Fa => format!("{text} آزاد"),
+    }
+}
+
+pub fn space_summary(free: &str, total: &str) -> String {
+    match lang() {
+        Lang::En => format!("{free} free of {total}"),
+        Lang::Fa => format!("{free} آزاد از {total}"),
+    }
+}
+
+pub fn used_percent(pct: u8) -> String {
+    match lang() {
+        Lang::En => format!("{pct}% used"),
+        Lang::Fa => format!("{pct}٪ استفاده‌شده"),
+    }
+}
+
+pub fn devices_count(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "1 device".into() } else { format!("{n} devices") },
+        Lang::Fa => format!("{n} دستگاه"),
     }
 }
 

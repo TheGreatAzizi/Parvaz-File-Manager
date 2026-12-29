@@ -23,6 +23,7 @@ use std::time::Duration;
 enum Target {
     Path(PathBuf),
     Trash,
+    Computer,
     Device(Device),
 }
 
@@ -31,6 +32,10 @@ struct ItemInfo {
     icon: gio::Icon,
     target: Target,
     tooltip: String,
+    /// Small second line (free space / capacity / "not mounted").
+    subtitle: Option<String>,
+    /// Used fraction (0..=1) drawn as a thin usage bar under the caption.
+    fraction: Option<f64>,
 }
 
 enum Entry {
@@ -46,6 +51,9 @@ pub struct Sidebar {
     targets: RefCell<Vec<Option<Target>>>,
     bookmarks: RefCell<Vec<PathBuf>>,
     blocks: RefCell<Vec<BlockDevice>>,
+    /// Last device list rendered, shared with the "This PC" overview so both
+    /// views stay in sync without scanning sysfs/UDisks twice.
+    device_list: RefCell<Vec<Device>>,
     block_fetching: Cell<bool>,
     block_loaded: Cell<bool>,
     rebuild_pending: Cell<bool>,
@@ -92,6 +100,11 @@ impl Sidebar {
                     Target::Trash => {
                         if let Some(app) = app_for_rows.upgrade() {
                             app.navigate_active(Location::Trash);
+                        }
+                    }
+                    Target::Computer => {
+                        if let Some(app) = app_for_rows.upgrade() {
+                            app.navigate_active(Location::Computer);
                         }
                     }
                     Target::Device(dev) => {
@@ -147,6 +160,7 @@ impl Sidebar {
                 targets: RefCell::new(Vec::new()),
                 bookmarks: RefCell::new(bookmarks),
                 blocks: RefCell::new(Vec::new()),
+                device_list: RefCell::new(Vec::new()),
                 block_fetching: Cell::new(false),
                 block_loaded: Cell::new(false),
                 rebuild_pending: Cell::new(false),
@@ -244,6 +258,8 @@ impl Sidebar {
             icon: gio::ThemedIcon::new(icon).upcast(),
             target: Target::Path(path),
             tooltip,
+            subtitle: None,
+            fraction: None,
         }))
     }
 
@@ -269,11 +285,21 @@ impl Sidebar {
                     icon: gio::ThemedIcon::new("folder-symbolic").upcast(),
                     target: Target::Path(path),
                     tooltip,
+                    subtitle: None,
+                    fraction: None,
                 }));
             }
         }
 
         entries.push(Entry::Heading(i18n::tr("places").to_string()));
+        entries.push(Entry::Item(ItemInfo {
+            label: i18n::tr("computer").to_string(),
+            icon: gio::ThemedIcon::new("computer-symbolic").upcast(),
+            target: Target::Computer,
+            tooltip: i18n::tr("computer").to_string(),
+            subtitle: None,
+            fraction: None,
+        }));
         let home = glib::home_dir();
         let special = |dir: glib::UserDirectory| glib::user_special_dir(dir);
 
@@ -303,18 +329,44 @@ impl Sidebar {
             icon: gio::ThemedIcon::new("user-trash-symbolic").upcast(),
             target: Target::Trash,
             tooltip: i18n::tr("trash").to_string(),
+            subtitle: None,
+            fraction: None,
         }));
 
         // Mounted + unmounted volumes/phones (GIO) and partitions (UDisks2).
         let devs = devices::list_devices(&self.blocks.borrow());
+        *self.device_list.borrow_mut() = devs.clone();
         if !devs.is_empty() {
             entries.push(Entry::Separator);
             entries.push(Entry::Heading(i18n::tr("devices").to_string()));
             for dev in devs {
+                let usage = dev.usage();
+                let mut tooltip = dev.tooltip.clone();
+                let subtitle = if let Some(u) = usage {
+                    tooltip.push_str(&format!(
+                        "\n{} · {}",
+                        i18n::space_summary(
+                            &model::format_size(u.available),
+                            &model::format_size(u.total)
+                        ),
+                        i18n::used_percent(u.used_percent())
+                    ));
+                    Some(i18n::free_space(&model::format_size(u.available)))
+                } else if let Some(size) = dev.unmounted_size() {
+                    Some(format!(
+                        "{} · {}",
+                        model::format_size(size),
+                        i18n::tr("not_mounted_short")
+                    ))
+                } else {
+                    None
+                };
                 entries.push(Entry::Item(ItemInfo {
                     label: dev.label.clone(),
                     icon: dev.icon.clone(),
-                    tooltip: dev.tooltip.clone(),
+                    tooltip,
+                    subtitle,
+                    fraction: usage.map(|u| u.used_fraction()),
                     target: Target::Device(dev),
                 }));
             }
@@ -369,12 +421,32 @@ impl Sidebar {
                     let image = gtk::Image::from_gicon(&info.icon);
                     image.set_pixel_size(16);
                     image.set_valign(gtk::Align::Center);
+                    let text_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                    text_box.set_hexpand(true);
+                    text_box.set_valign(gtk::Align::Center);
                     let label = gtk::Label::new(Some(&info.label));
                     label.set_xalign(0.0);
                     label.set_hexpand(true);
                     label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    text_box.append(&label);
+                    if let Some(subtitle) = &info.subtitle {
+                        let sub = gtk::Label::new(Some(subtitle));
+                        sub.set_xalign(0.0);
+                        sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                        sub.add_css_class("parvaz-sidebar-caption");
+                        text_box.append(&sub);
+                    }
+                    if let Some(fraction) = info.fraction {
+                        let bar = gtk::ProgressBar::new();
+                        bar.set_fraction(fraction.clamp(0.0, 1.0));
+                        bar.set_halign(gtk::Align::Fill);
+                        bar.set_valign(gtk::Align::Center);
+                        bar.add_css_class("parvaz-usage-bar");
+                        bar.add_css_class("parvaz-sidebar-usage");
+                        text_box.append(&bar);
+                    }
                     bx.append(&image);
-                    bx.append(&label);
+                    bx.append(&text_box);
                     row.set_child(Some(&bx));
                     row.set_tooltip_text(Some(&info.tooltip));
 
@@ -410,6 +482,7 @@ impl Sidebar {
                 let loc = browser.current_location();
                 self.sync(&loc);
             }
+            app.refresh_overviews();
         }
     }
 
@@ -424,6 +497,7 @@ impl Sidebar {
                     dev.mount_path.as_deref() == Some(loc.as_path())
                 }
                 (Some(Target::Trash), Location::Trash) => true,
+                (Some(Target::Computer), Location::Computer) => true,
                 _ => false,
             };
             if matches {
@@ -439,6 +513,12 @@ impl Sidebar {
         }
         drop(targets);
         self.syncing.set(false);
+    }
+
+    /// Snapshot of the merged GIO/UDisks2/kernel device list used by the
+    /// "This PC" overview.
+    pub fn device_list(&self) -> Vec<Device> {
+        self.device_list.borrow().clone()
     }
 
     /// True once the background UDisks2 query has completed at least once.

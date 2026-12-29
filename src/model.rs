@@ -14,6 +14,8 @@ use std::time::UNIX_EPOCH;
 pub enum Location {
     Local(PathBuf),
     Trash,
+    /// The "This PC" overview: drives, partitions, phones and network mounts.
+    Computer,
 }
 
 impl Location {
@@ -21,10 +23,15 @@ impl Location {
         matches!(self, Location::Trash)
     }
 
+    pub fn is_computer(&self) -> bool {
+        matches!(self, Location::Computer)
+    }
+
     pub fn display_path(&self) -> String {
         match self {
             Location::Local(p) => display_path(p),
             Location::Trash => i18n::tr("trash").to_string(),
+            Location::Computer => i18n::tr("computer").to_string(),
         }
     }
 
@@ -36,6 +43,7 @@ impl Location {
                 .filter(|n| !n.is_empty())
                 .unwrap_or_else(|| "/".to_string()),
             Location::Trash => i18n::tr("trash").to_string(),
+            Location::Computer => i18n::tr("computer").to_string(),
         }
     }
 }
