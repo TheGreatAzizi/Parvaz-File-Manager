@@ -1,6 +1,6 @@
 [package]
 name = "parvaz"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "Parvaz — a modern, keyboard-first file manager for Wayland/Hyprland"
 authors = ["M.M.Azizi (TheGreatAzizi)"]
