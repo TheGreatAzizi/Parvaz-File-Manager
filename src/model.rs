@@ -17,19 +17,8 @@ pub enum Location {
 }
 
 impl Location {
-    pub fn local(path: PathBuf) -> Self {
-        Location::Local(path)
-    }
-
     pub fn is_trash(&self) -> bool {
         matches!(self, Location::Trash)
-    }
-
-    pub fn path(&self) -> Option<&Path> {
-        match self {
-            Location::Local(p) => Some(p),
-            Location::Trash => None,
-        }
     }
 
     pub fn display_path(&self) -> String {
@@ -65,7 +54,6 @@ pub struct FileData {
     pub uri: Option<String>,
     pub orig_path: Option<PathBuf>,
     pub is_dir: bool,
-    pub is_hidden: bool,
     pub is_symlink: bool,
     pub is_trash: bool,
     pub size: u64,
@@ -185,7 +173,6 @@ pub fn build_local(path: PathBuf, name: String, location: String) -> FileData {
         && mime != "image/svg+xml"
         && size > 0
         && size <= 24 * 1024 * 1024;
-    let is_hidden = name.starts_with('.');
     let name_norm = normalize_search(&name);
     let loc_norm = normalize_search(&location);
     FileData {
@@ -196,7 +183,6 @@ pub fn build_local(path: PathBuf, name: String, location: String) -> FileData {
         uri: None,
         orig_path: None,
         is_dir,
-        is_hidden,
         is_symlink,
         is_trash: false,
         size,
@@ -278,7 +264,6 @@ pub fn load_trash(show_hidden: bool) -> Result<Vec<FileData>, String> {
                     uri: Some(uri),
                     orig_path: orig,
                     is_dir,
-                    is_hidden: false,
                     is_symlink: false,
                     is_trash: true,
                     size,
@@ -477,6 +462,7 @@ pub fn normalize_search(input: &str) -> String {
 }
 
 /// "report.pdf" -> "report (copy).pdf" -> "report (copy 2).pdf" ...
+#[cfg(test)]
 pub fn unique_copy_name(parent: &Path, name: &str, is_dir: bool) -> String {
     let (stem, ext) = split_name(name, is_dir);
     let first = format!("{stem} (copy){ext}");
@@ -593,7 +579,6 @@ mod tests {
                 uri: None,
                 orig_path: None,
                 is_dir,
-                is_hidden: false,
                 is_symlink: false,
                 is_trash: false,
                 size,

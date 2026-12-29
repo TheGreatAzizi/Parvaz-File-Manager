@@ -70,23 +70,37 @@ const CREATE_ZIP: &str = r#"
 import os, sys, zipfile
 dest = sys.argv[1]
 sources = sys.argv[2:]
-with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as z:
-    for src in sources:
-        src = src.rstrip("/") or "/"
-        base = os.path.basename(src)
-        if os.path.islink(src) or not os.path.isdir(src):
-            z.write(src, base)
-            continue
-        z.write(src, base)
-        for root, dirs, files in os.walk(src):
-            for name in sorted(dirs) + sorted(files):
-                p = os.path.join(root, name)
-                arc = os.path.join(base, os.path.relpath(p, src))
-                z.write(p, arc)
+# Claim the destination atomically so a concurrent creator's file is never
+# overwritten or cleaned up on failure.
+try:
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+except FileExistsError:
+    raise SystemExit("PARVAZ_DEST_EXISTS")
+try:
+    with os.fdopen(fd, "wb") as f:
+        with zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as z:
+            for src in sources:
+                src = src.rstrip("/") or "/"
+                base = os.path.basename(src)
+                if os.path.islink(src) or not os.path.isdir(src):
+                    z.write(src, base)
+                    continue
+                z.write(src, base)
+                for root, dirs, files in os.walk(src):
+                    for name in sorted(dirs) + sorted(files):
+                        p = os.path.join(root, name)
+                        arc = os.path.join(base, os.path.relpath(p, src))
+                        z.write(p, arc)
+except BaseException:
+    try:
+        os.unlink(dest)
+    except OSError:
+        pass
+    raise
 "#;
 
 const EXTRACT: &str = r#"
-import os, sys, stat, zipfile, tarfile
+import os, shutil, sys, stat, zipfile, tarfile
 archive, dest, kind = sys.argv[1], sys.argv[2], sys.argv[3]
 
 def bad_name(name):
@@ -102,7 +116,22 @@ def bad_link(member, target):
     joined = os.path.normpath(os.path.join(os.path.dirname(member.replace("\\", "/")), t))
     return joined == ".." or joined.startswith("../") or os.path.isabs(joined)
 
-os.makedirs(dest, exist_ok=False)
+def cleanup(path):
+    def onerror(func, p, exc_info):
+        try:
+            os.chmod(p, stat.S_IRWXU)
+            func(p)
+        except OSError:
+            pass
+    shutil.rmtree(path, onerror=onerror)
+
+# Claim the destination atomically. If it already exists, os.mkdir fails
+# before we touch anything; on any later failure only the directory we
+# created is removed.
+try:
+    os.mkdir(dest)
+except FileExistsError:
+    raise SystemExit("PARVAZ_DEST_EXISTS")
 try:
     if kind == "zip":
         with zipfile.ZipFile(archive) as z:
@@ -127,6 +156,7 @@ try:
                     raise SystemExit("unsafe")
             t.extractall(dest, filter="data")
 except BaseException:
+    cleanup(dest)
     raise
 "#;
 
@@ -145,6 +175,9 @@ fn run_python(script: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
     if err.contains("unsafe") || String::from_utf8_lossy(&out.stdout).contains("unsafe") {
         return Err(crate::i18n::tr("archive_unsafe").to_string());
     }
+    if err.contains("PARVAZ_DEST_EXISTS") || err.contains("FileExistsError") {
+        return Err(crate::i18n::tr("name_exists").to_string());
+    }
     // tarfile raises FilterError for unsafe members.
     if err.contains("OutsideDestinationError")
         || err.contains("AbsolutePathError")
@@ -161,33 +194,32 @@ fn run_python(script: &str, args: &[&std::ffi::OsStr]) -> Result<(), String> {
 }
 
 pub fn create_zip(dest: &Path, sources: &[PathBuf]) -> Result<(), String> {
-    if dest.exists() {
+    if crate::undo::lexists(dest) {
         return Err(crate::i18n::tr("name_exists").to_string());
     }
     let mut args: Vec<&std::ffi::OsStr> = vec![dest.as_os_str()];
     for s in sources {
         args.push(s.as_os_str());
     }
-    let res = run_python(CREATE_ZIP, &args);
-    if res.is_err() {
-        let _ = std::fs::remove_file(dest);
-    }
-    res
+    // The Python helper claims the file with O_EXCL and removes only the
+    // file it created on failure, so a race with another creator is safe.
+    run_python(CREATE_ZIP, &args)
 }
 
 pub fn extract(archive: &Path, dest: &Path, kind: ArchiveKind) -> Result<(), String> {
+    if crate::undo::lexists(dest) {
+        return Err(crate::i18n::tr("name_exists").to_string());
+    }
     let kind = match kind {
         ArchiveKind::Zip => "zip",
         ArchiveKind::Tar => "tar",
     };
-    let res = run_python(
+    // The Python helper creates the directory atomically and removes it on
+    // failure only if it was the one that created it.
+    run_python(
         EXTRACT,
         &[archive.as_os_str(), dest.as_os_str(), std::ffi::OsStr::new(kind)],
-    );
-    if res.is_err() {
-        let _ = crate::fileops::remove_any(dest);
-    }
-    res
+    )
 }
 
 #[cfg(test)]
@@ -259,6 +291,42 @@ mod tests {
         assert!(!err.is_empty());
         assert!(!dir.join("escape.txt").exists());
         assert!(!dest.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_refuses_existing_destination_without_touching_it() {
+        let dir = tmp("existing");
+        let src = dir.join("payload.txt");
+        fs::write(&src, b"payload").unwrap();
+        let zip = dir.join("data.zip");
+        create_zip(&zip, &[src]).unwrap();
+        // An existing directory must be rejected and left completely intact.
+        let dest = dir.join("existing-dir");
+        fs::create_dir_all(&dest).unwrap();
+        fs::write(dest.join("keep.txt"), b"keep").unwrap();
+        let err = extract(&zip, &dest, ArchiveKind::Zip).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(fs::read(dest.join("keep.txt")).unwrap(), b"keep");
+        // An existing file at the destination must survive too.
+        let file_dest = dir.join("existing-file");
+        fs::write(&file_dest, b"important").unwrap();
+        let err = extract(&zip, &file_dest, ArchiveKind::Zip).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(fs::read(&file_dest).unwrap(), b"important");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn create_zip_refuses_existing_destination_without_touching_it() {
+        let dir = tmp("zip-existing");
+        let src = dir.join("a.txt");
+        fs::write(&src, b"a").unwrap();
+        let dest = dir.join("out.zip");
+        fs::write(&dest, b"original").unwrap();
+        let err = create_zip(&dest, &[src]).unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(fs::read(&dest).unwrap(), b"original");
         let _ = fs::remove_dir_all(&dir);
     }
 

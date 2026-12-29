@@ -130,9 +130,6 @@ fn prop_row(list: &gtk::ListBox, key: &str, value: &str) -> adw::ActionRow {
 struct WindowParts {
     window: adw::Window,
     list: gtk::ListBox,
-    icon: gtk::Image,
-    heading: gtk::Label,
-    subtitle: gtk::Label,
 }
 
 fn build_window(app: &Rc<AppState>, icon: &str, heading: &str, subtitle: &str) -> WindowParts {
@@ -196,13 +193,7 @@ fn build_window(app: &Rc<AppState>, icon: &str, heading: &str, subtitle: &str) -
     toolbar.set_content(Some(&scroller));
     window.set_content(Some(&toolbar));
 
-    WindowParts {
-        window,
-        list,
-        icon: icon_image,
-        heading: heading_label,
-        subtitle: subtitle_label,
-    }
+    WindowParts { window, list }
 }
 
 fn common_parent(items: &[FileData]) -> Option<PathBuf> {

@@ -51,17 +51,6 @@ struct SortHeader {
     label: gtk::Label,
 }
 
-/// One item about to be pasted, with its computed destination and whether
-/// that destination collides with an existing item.
-#[derive(Clone, Debug)]
-struct PasteItem {
-    src: PathBuf,
-    name: String,
-    is_dir: bool,
-    dest: PathBuf,
-    conflict: bool,
-}
-
 pub struct Browser {
     /// Widget appended to the window's tab view.
     pub root: gtk::Box,
@@ -90,7 +79,6 @@ pub struct Browser {
     search_revealer: gtk::Revealer,
     search_entry: gtk::SearchEntry,
     subfolders: gtk::CheckButton,
-    clear_search_btn: gtk::Button,
     syncing_search: Cell<bool>,
     suppress_search_change: Cell<bool>,
 
@@ -1321,7 +1309,6 @@ impl Browser {
                 search_revealer,
                 search_entry,
                 subfolders,
-                clear_search_btn,
                 syncing_search: Cell::new(false),
                 suppress_search_change: Cell::new(false),
                 content_stack,
@@ -1408,10 +1395,6 @@ impl Browser {
 
     pub fn is_trash(&self) -> bool {
         self.location.borrow().is_trash()
-    }
-
-    pub fn is_searching(&self) -> bool {
-        self.subfolder_search_on.get()
     }
 
     pub fn tab_title(&self) -> String {
@@ -2572,10 +2555,6 @@ impl Browser {
         } else {
             self.close_companion();
         }
-    }
-
-    pub fn toggle_split(self: &Rc<Self>) {
-        self.set_split(!self.split_on.get());
     }
 
     fn open_companion(self: &Rc<Self>) {

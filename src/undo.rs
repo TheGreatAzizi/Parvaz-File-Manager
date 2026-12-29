@@ -163,7 +163,7 @@ fn trash_path(p: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", name_of(p)))
 }
 
-fn percent_decode(input: &str) -> String {
+fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -179,50 +179,106 @@ fn percent_decode(input: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
+}
+
+fn percent_decode_path(input: &str) -> PathBuf {
+    let bytes = percent_decode_bytes(input);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    }
 }
 
 fn trash_dir() -> PathBuf {
     gtk::glib::user_data_dir().join("Trash")
 }
 
-/// Find the newest home-trash entry whose original path is `orig`.
-/// Reads the XDG trash info files directly, so it also works when the
-/// `trash:///` GVfs backend is not available.
-fn find_in_trash(orig: &Path) -> Option<PathBuf> {
-    let info_dir = trash_dir().join("info");
-    let files_dir = trash_dir().join("files");
-    let mut best: Option<(String, PathBuf)> = None;
-    for entry in fs::read_dir(&info_dir).ok()?.flatten() {
-        let info_path = entry.path();
-        let Some(fname) = info_path.file_name().map(|n| n.to_string_lossy().to_string()) else {
-            continue;
-        };
-        let Some(item_name) = fname.strip_suffix(".trashinfo") else {
-            continue;
-        };
-        let Ok(text) = fs::read_to_string(&info_path) else {
-            continue;
-        };
-        let mut path_line = None;
-        let mut date = String::new();
-        for line in text.lines() {
-            if let Some(v) = line.strip_prefix("Path=") {
-                path_line = Some(percent_decode(v.trim()));
-            } else if let Some(v) = line.strip_prefix("DeletionDate=") {
-                date = v.trim().to_string();
+struct TrashItem {
+    item: PathBuf,
+    info: PathBuf,
+}
+
+#[cfg(unix)]
+fn current_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self")
+        .or_else(|_| fs::metadata(gtk::glib::home_dir()))
+        .ok()
+        .map(|m| m.uid())
+}
+
+/// Candidate trash directories for a file originally at `orig`: the home
+/// trash plus the per-top-directory trash locations defined by the XDG trash
+/// spec for files trashed on other filesystems (e.g. an external drive or a
+/// separate partition).
+fn trash_roots(orig: &Path) -> Vec<PathBuf> {
+    let home = trash_dir();
+    let mut roots = vec![home.clone()];
+    if let Some(parent) = orig.parent() {
+        #[cfg(unix)]
+        if let Some(uid) = current_uid() {
+            for anc in parent.ancestors() {
+                let direct = anc.join(format!(".Trash-{uid}"));
+                let shared = anc.join(".Trash").join(uid.to_string());
+                for dir in [direct, shared] {
+                    if dir != home && !roots.contains(&dir) && dir.is_dir() {
+                        roots.push(dir);
+                    }
+                }
             }
         }
-        let Some(p) = path_line else { continue };
-        if Path::new(&p) != orig {
+    }
+    roots
+}
+
+/// Find the newest trash entry whose original path is `orig`.
+/// Reads the XDG trash info files directly, so it also works when the
+/// `trash:///` GVfs backend is not available.
+fn find_in_trash(orig: &Path) -> Option<TrashItem> {
+    let mut best: Option<(String, TrashItem)> = None;
+    for root in trash_roots(orig) {
+        let info_dir = root.join("info");
+        let files_dir = root.join("files");
+        let Ok(rd) = fs::read_dir(&info_dir) else {
             continue;
-        }
-        let item = files_dir.join(item_name);
-        if !lexists(&item) {
-            continue;
-        }
-        if best.as_ref().map(|(d, _)| date >= *d).unwrap_or(true) {
-            best = Some((date, item));
+        };
+        for entry in rd.flatten() {
+            let info_path = entry.path();
+            let Some(fname) = info_path.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                continue;
+            };
+            let Some(item_name) = fname.strip_suffix(".trashinfo") else {
+                continue;
+            };
+            let Ok(text) = fs::read_to_string(&info_path) else {
+                continue;
+            };
+            let mut path_line = None;
+            let mut date = String::new();
+            for line in text.lines() {
+                if let Some(v) = line.strip_prefix("Path=") {
+                    path_line = Some(percent_decode_path(v.trim()));
+                } else if let Some(v) = line.strip_prefix("DeletionDate=") {
+                    date = v.trim().to_string();
+                }
+            }
+            let Some(p) = path_line else { continue };
+            if p != orig {
+                continue;
+            }
+            let item = files_dir.join(item_name);
+            if !lexists(&item) {
+                continue;
+            }
+            if best.as_ref().map(|(d, _)| date >= *d).unwrap_or(true) {
+                best = Some((date, TrashItem { item, info: info_path }));
+            }
         }
     }
     best.map(|(_, item)| item)
@@ -232,7 +288,7 @@ fn restore_from_trash(orig: &Path) -> Result<(), String> {
     if lexists(orig) {
         return Err(format!("{}: {}", name_of(orig), crate::i18n::tr("name_exists")));
     }
-    let Some(item) = find_in_trash(orig) else {
+    let Some(found) = find_in_trash(orig) else {
         return Err(format!(
             "{}: {}",
             name_of(orig),
@@ -244,22 +300,19 @@ fn restore_from_trash(orig: &Path) -> Result<(), String> {
             let _ = fs::create_dir_all(parent);
         }
     }
-    let info = trash_dir()
-        .join("info")
-        .join(format!("{}.trashinfo", item.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-    let moved = if fs::rename(&item, orig).is_ok() {
+    let moved = if fs::rename(&found.item, orig).is_ok() {
         Ok(())
     } else {
         // Different file systems: copy, then remove.
-        match std::process::Command::new("cp").arg("-a").arg("--").arg(&item).arg(orig).status() {
-            Ok(st) if st.success() => crate::fileops::remove_any(&item).map_err(|e| e.to_string()),
+        match std::process::Command::new("cp").arg("-a").arg("--").arg(&found.item).arg(orig).status() {
+            Ok(st) if st.success() => crate::fileops::remove_any(&found.item).map_err(|e| e.to_string()),
             Ok(st) => Err(format!("cp failed ({st})")),
             Err(e) => Err(e.to_string()),
         }
     };
     match moved {
         Ok(()) => {
-            let _ = fs::remove_file(info);
+            let _ = fs::remove_file(&found.info);
             Ok(())
         }
         Err(e) => Err(format!("{}: {e}", name_of(orig))),
@@ -514,8 +567,37 @@ mod tests {
         assert!(!f.exists());
         // Clean up the trash entry.
         if let Some(item) = find_in_trash(&f) {
-            let _ = crate::fileops::remove_any(&item);
+            let _ = crate::fileops::remove_any(&item.item);
+            let _ = fs::remove_file(&item.info);
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_finds_topdir_trash_entry() {
+        let dir = tmp("topdir");
+        let uid = current_uid().expect("uid");
+        let root = dir.join(format!(".Trash-{uid}"));
+        fs::create_dir_all(root.join("info")).unwrap();
+        fs::create_dir_all(root.join("files")).unwrap();
+        let orig = dir.join("work").join("report.txt");
+        fs::create_dir_all(orig.parent().unwrap()).unwrap();
+        let item = root.join("files").join("report.txt");
+        fs::write(&item, b"report").unwrap();
+        let info = root.join("info").join("report.txt.trashinfo");
+        fs::write(
+            &info,
+            format!(
+                "[Trash Info]\nPath={}\nDeletionDate=2026-01-01T00:00:00\n",
+                orig.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        restore_from_trash(&orig).expect("restore from topdir trash");
+        assert_eq!(fs::read(&orig).unwrap(), b"report");
+        assert!(!item.exists());
+        assert!(!info.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

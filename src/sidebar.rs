@@ -52,7 +52,7 @@ pub struct Sidebar {
     syncing: Cell<bool>,
     app: Weak<AppState>,
     _monitor: gio::VolumeMonitor,
-    _udisks: RefCell<Option<gio::DBusConnection>>,
+    _udisks: RefCell<Vec<gio::SignalSubscription>>,
 }
 
 impl Sidebar {

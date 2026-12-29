@@ -62,6 +62,7 @@ pub fn permission_string(mode: u32, is_dir: bool, is_symlink: bool) -> String {
 }
 
 /// Permissions as text plus octal, e.g. -rw-r--r-- (644).
+#[cfg(test)]
 pub fn permissions_of(path: &Path) -> String {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return "—".to_string();
@@ -208,10 +209,16 @@ fn symlink_any(target: &Path, link: &Path) -> std::io::Result<()> {
 
 /// Create symbolic links in dir for every target. Returns created links.
 pub fn create_links(dir: &Path, targets: &[PathBuf], suffix: &str) -> Result<Vec<PathBuf>, String> {
-    let mut made = Vec::new();
+    let mut made: Vec<PathBuf> = Vec::new();
     for t in targets {
         let link = link_name(dir, t, suffix);
-        symlink_any(t, &link).map_err(|e| format!("{}: {e}", link.display()))?;
+        if let Err(e) = symlink_any(t, &link) {
+            // Do not leave half of the batch behind when a later link fails.
+            for p in &made {
+                let _ = fs::remove_file(p);
+            }
+            return Err(format!("{}: {e}", link.display()));
+        }
         made.push(link);
     }
     Ok(made)

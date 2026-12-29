@@ -15,8 +15,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 /// A decoded, scaled image that is safe to move between threads.
-struct RawImage {
-    path: PathBuf,
+pub(crate) struct RawImage {
     pixels: Vec<u8>,
     width: i32,
     height: i32,
@@ -24,6 +23,39 @@ struct RawImage {
     has_alpha: bool,
     bits_per_sample: i32,
     colorspace: gdk::gdk_pixbuf::Colorspace,
+}
+
+/// Decode `path` scaled down to fit `size` x `size`. Safe to call from a
+/// worker thread; the result can be turned into a texture on the main thread
+/// with [`texture_from_raw`].
+pub(crate) fn load_scaled(path: &Path, size: i32) -> Option<RawImage> {
+    // from_file_at_scale lets the image loader decode at a reduced size,
+    // which is far cheaper than decoding the full picture.
+    let pixbuf = gdk::gdk_pixbuf::Pixbuf::from_file_at_scale(path, size, size, true).ok()?;
+    Some(RawImage {
+        pixels: unsafe { pixbuf.pixels().to_vec() },
+        width: pixbuf.width(),
+        height: pixbuf.height(),
+        rowstride: pixbuf.rowstride(),
+        has_alpha: pixbuf.has_alpha(),
+        bits_per_sample: pixbuf.bits_per_sample(),
+        colorspace: pixbuf.colorspace(),
+    })
+}
+
+/// Rebuild a texture from a worker-decoded image (must run on the GTK main
+/// thread).
+pub(crate) fn texture_from_raw(raw: RawImage) -> gdk::Texture {
+    let pixbuf = gdk::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from(raw.pixels.as_slice()),
+        raw.colorspace,
+        raw.has_alpha,
+        raw.bits_per_sample,
+        raw.width,
+        raw.height,
+        raw.rowstride,
+    );
+    gdk::Texture::for_pixbuf(&pixbuf)
 }
 
 /// Load a thumbnail of `path` (scaled down to `size` x `size`) in the
@@ -34,22 +66,9 @@ pub fn load_for_cell(path: &Path, size: i32, cell: &gtk::Box) {
     let (tx, rx) = mpsc::channel::<RawImage>();
     let p = want.clone();
     std::thread::spawn(move || {
-        // from_file_at_scale lets the image loader decode at a reduced
-        // size, which is far cheaper than decoding the full picture.
-        let Ok(pixbuf) = gdk::gdk_pixbuf::Pixbuf::from_file_at_scale(&p, size, size, true) else {
-            return;
-        };
-        let raw = RawImage {
-            pixels: unsafe { pixbuf.pixels().to_vec() },
-            width: pixbuf.width(),
-            height: pixbuf.height(),
-            rowstride: pixbuf.rowstride(),
-            has_alpha: pixbuf.has_alpha(),
-            bits_per_sample: pixbuf.bits_per_sample(),
-            colorspace: pixbuf.colorspace(),
-            path: p,
-        };
-        let _ = tx.send(raw);
+        if let Some(raw) = load_scaled(&p, size) {
+            let _ = tx.send(raw);
+        }
     });
 
     let cell_weak = cell.downgrade();
@@ -68,16 +87,7 @@ pub fn load_for_cell(path: &Path, size: i32, cell: &gtk::Box) {
         match rx.try_recv() {
             Ok(raw) => {
                 if let Some(cell) = cell_weak.upgrade() {
-                    let pixbuf = gdk::gdk_pixbuf::Pixbuf::from_bytes(
-                        &glib::Bytes::from(raw.pixels.as_slice()),
-                        raw.colorspace,
-                        raw.has_alpha,
-                        raw.bits_per_sample,
-                        raw.width,
-                        raw.height,
-                        raw.rowstride,
-                    );
-                    let texture = gdk::Texture::for_pixbuf(&pixbuf);
+                    let texture = texture_from_raw(raw);
                     show_thumbnail(&cell, &texture, size);
                 }
                 glib::ControlFlow::Break

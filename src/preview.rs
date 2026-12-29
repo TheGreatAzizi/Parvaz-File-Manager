@@ -212,23 +212,78 @@ impl Preview {
             }
         }
 
-        // Folders: big icon + item count.
+        // Folders: big icon + item count. Counting a large directory can be
+        // slow on network/virtual mounts, so do it on a worker thread.
         if d.is_dir && !d.is_trash {
-            let count = fs::read_dir(&d.path).map(|rd| rd.count()).unwrap_or(0);
-            lines.insert(1, format!("{}: {}", i18n::tr("preview_contains"), i18n::preview_contains(count)));
             self.set_icon("folder");
             self.meta.set_text(&lines.join("\n"));
+            let generation = self.generation.get();
+            let (tx, rx) = std::sync::mpsc::channel::<usize>();
+            let src = d.path.clone();
+            std::thread::spawn(move || {
+                let count = fs::read_dir(&src).map(|rd| rd.count()).unwrap_or(0);
+                let _ = tx.send(count);
+            });
+            let meta = self.meta.clone();
+            let current = self.generation.clone();
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
+                if current.get() != generation {
+                    return gtk::glib::ControlFlow::Break;
+                }
+                match rx.try_recv() {
+                    Ok(count) => {
+                        let mut lines = lines.clone();
+                        lines.insert(
+                            1,
+                            format!(
+                                "{}: {}",
+                                i18n::tr("preview_contains"),
+                                i18n::preview_contains(count)
+                            ),
+                        );
+                        meta.set_text(&lines.join("\n"));
+                        gtk::glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => gtk::glib::ControlFlow::Break,
+                }
+            });
             return;
         }
 
-        // Image previews (local files only).
+        // Image previews (local files only). Decode on a worker thread so a
+        // large photo never freezes the UI; keep the themed icon visible
+        // until the texture is ready.
         if d.thumb_ok && !d.is_trash && d.path.is_file() {
-            if let Ok(texture) = gdk::Texture::from_filename(&d.path) {
-                self.picture.set_paintable(Some(&texture));
-                self.stack.set_visible_child_name("image");
-                self.meta.set_text(&lines.join("\n"));
-                return;
-            }
+            self.set_icon(&d.icon_name);
+            self.meta.set_text(&lines.join("\n"));
+            let generation = self.generation.get();
+            let (tx, rx) = std::sync::mpsc::channel::<Option<crate::thumbs::RawImage>>();
+            let src = d.path.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::thumbs::load_scaled(&src, 768));
+            });
+            let picture = self.picture.clone();
+            let stack = self.stack.clone();
+            let current = self.generation.clone();
+            gtk::glib::timeout_add_local(std::time::Duration::from_millis(40), move || {
+                if current.get() != generation {
+                    return gtk::glib::ControlFlow::Break;
+                }
+                match rx.try_recv() {
+                    Ok(Some(raw)) => {
+                        let texture = crate::thumbs::texture_from_raw(raw);
+                        picture.set_paintable(Some(&texture));
+                        stack.set_visible_child_name("image");
+                        gtk::glib::ControlFlow::Break
+                    }
+                    Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        gtk::glib::ControlFlow::Break
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => gtk::glib::ControlFlow::Continue,
+                }
+            });
+            return;
         }
 
         // Text previews.
@@ -257,8 +312,7 @@ impl Preview {
             };
             if let Some(kind) = kind {
                 self.set_icon(&d.icon_name);
-                self.meta.set_text(&lines.join("
-"));
+                self.meta.set_text(&lines.join("\n"));
                 let generation = self.generation.get();
                 let (tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
                 let src = d.path.clone();
@@ -356,7 +410,9 @@ fn read_text_preview(path: &std::path::Path) -> Option<(String, bool)> {
     // Binary heuristic: NUL bytes or many control characters.
     let sample = &buf[..buf.len().min(4096)];
     if sample.is_empty() {
-        return None;
+        // Empty files are still valid text files; show an empty preview
+        // instead of falling back to a "binary" icon.
+        return Some((String::new(), false));
     }
     let mut control = 0usize;
     for &b in sample {
@@ -370,18 +426,43 @@ fn read_text_preview(path: &std::path::Path) -> Option<(String, bool)> {
     if control * 20 > sample.len() {
         return None;
     }
-    let mut text = String::from_utf8_lossy(&buf).to_string();
     // Avoid cutting a UTF-8 sequence in half at the limit.
     if truncated_bytes {
-        while !text.is_empty() && text.as_bytes().last().is_some_and(|b| b & 0xC0 == 0x80) {
-            text.pop();
-        }
+        trim_incomplete_utf8(&mut buf);
     }
+    let mut text = String::from_utf8_lossy(&buf).to_string();
     let truncated_chars = text.chars().count() > MAX_TEXT_CHARS;
     if truncated_chars {
         text = text.chars().take(MAX_TEXT_CHARS).collect();
     }
     Some((text, truncated_bytes || truncated_chars))
+}
+
+/// Drop an incomplete multi-byte UTF-8 sequence at the end of `buf`.
+fn trim_incomplete_utf8(buf: &mut Vec<u8>) {
+    let mut back = 1;
+    while back <= buf.len().min(4) {
+        let b = buf[buf.len() - back];
+        if b & 0xC0 == 0x80 {
+            back += 1;
+            continue;
+        }
+        let need = if b < 0x80 {
+            1
+        } else if b & 0xE0 == 0xC0 {
+            2
+        } else if b & 0xF0 == 0xE0 {
+            3
+        } else if b & 0xF8 == 0xF0 {
+            4
+        } else {
+            1
+        };
+        if back < need {
+            buf.truncate(buf.len() - back);
+        }
+        break;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -498,4 +579,59 @@ startxref
         assert!(fs::metadata(&png).unwrap().len() > 100);
         let _ = fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn empty_text_file_has_empty_preview() {
+        let dir = std::env::temp_dir().join(format!(
+            "parvaz-empty-preview-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("empty.txt");
+        fs::write(&path, b"").unwrap();
+        let (text, truncated) = read_text_preview(&path).expect("empty text is previewable");
+        assert!(text.is_empty());
+        assert!(!truncated);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trim_incomplete_utf8_leaves_complete_chars() {
+        let mut complete = "سلام".as_bytes().to_vec();
+        trim_incomplete_utf8(&mut complete);
+        assert_eq!(String::from_utf8(complete).unwrap(), "سلام");
+        let bytes = "سلام".as_bytes();
+        for cut in 1..bytes.len() {
+            let mut partial = bytes[..cut].to_vec();
+            trim_incomplete_utf8(&mut partial);
+            assert!(std::str::from_utf8(&partial).is_ok(), "cut {cut}");
+        }
+    }
+
+    #[test]
+    fn read_text_preview_truncates_on_utf8_boundary() {
+        let dir = std::env::temp_dir().join(format!(
+            "parvaz-utf8-preview-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("big.txt");
+        // Make the byte at MAX_TEXT_PREVIEW land inside a 3-byte Persian char.
+        let prefix_len = MAX_TEXT_PREVIEW as usize - 1;
+        let mut content = vec![b'a'; prefix_len];
+        content.extend_from_slice("سلام".as_bytes());
+        fs::write(&path, content).unwrap();
+        let (text, truncated) = read_text_preview(&path).expect("text preview");
+        assert!(truncated);
+        assert!(!text.contains('\u{fffd}'));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

@@ -7,6 +7,7 @@
 //! ignored. The external terminal launcher stays available in the menu.
 
 use crate::i18n;
+use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::RefCell;
@@ -381,9 +382,6 @@ pub struct TerminalPanel {
     title: gtk::Label,
     screen: RefCell<Screen>,
     pty: RefCell<Option<Pty>>,
-    /// Keyboard input goes to the shell while this is true. Set when the
-    /// panel opens or is clicked, cleared when the user clicks elsewhere.
-    active: std::cell::Cell<bool>,
 }
 
 impl TerminalPanel {
@@ -406,6 +404,7 @@ impl TerminalPanel {
         label.set_xalign(0.0);
         label.set_yalign(1.0);
         label.set_focusable(true);
+        label.set_selectable(true);
         label.set_hexpand(true);
         label.set_vexpand(true);
         label.add_css_class("parvaz-terminal");
@@ -438,7 +437,6 @@ impl TerminalPanel {
             title,
             screen: RefCell::new(Screen::new(100, 12)),
             pty: RefCell::new(None),
-            active: std::cell::Cell::new(false),
         });
         {
             let weak = Rc::downgrade(&panel);
@@ -471,7 +469,6 @@ impl TerminalPanel {
 
     pub fn show(self: &Rc<Self>, dir: &Path) {
         self.widget.set_visible(true);
-        self.active.set(true);
         if self.pty.borrow().is_none() {
             self.start(dir);
         }
@@ -480,30 +477,13 @@ impl TerminalPanel {
 
     pub fn hide(&self) {
         self.widget.set_visible(false);
-        self.active.set(false);
     }
 
-    pub fn set_active(&self, on: bool) {
-        self.active.set(on && self.is_visible());
-    }
-
-    /// True when typed keys should be delivered to the shell.
+    /// True when typed keys should be delivered to the shell. Only when the
+    /// terminal itself actually owns keyboard focus; once the user clicks the
+    /// file list or another widget, keys must go there instead.
     pub fn wants_keys(&self, focus: Option<&gtk::Widget>) -> bool {
-        if !self.is_visible() {
-            return false;
-        }
-        if self.focus_is_inside(focus) {
-            return true;
-        }
-        // An entry (location bar, search, dialog) keeps its own input.
-        let mut cur = focus.cloned();
-        while let Some(w) = cur {
-            if w.is::<gtk::Editable>() || w.is::<gtk::Text>() || w.is::<gtk::TextView>() {
-                return false;
-            }
-            cur = w.parent();
-        }
-        self.active.get()
+        self.is_visible() && self.focus_is_inside(focus)
     }
 
     fn start(self: &Rc<Self>, dir: &Path) {
@@ -608,12 +588,66 @@ impl TerminalPanel {
         }
     }
 
+    /// Copy the currently selected text in the terminal to the clipboard.
+    fn copy_selection(&self) {
+        let Some((start, end)) = self.label.selection_bounds() else {
+            return;
+        };
+        let text = self.label.text();
+        let start = start.max(0) as usize;
+        let end = end.max(0) as usize;
+        if end <= start {
+            return;
+        }
+        let selected: String = text.chars().skip(start).take(end - start).collect();
+        if selected.is_empty() {
+            return;
+        }
+        if let Some(display) = gtk::gdk::Display::default() {
+            display.clipboard().set_text(&selected);
+        }
+    }
+
+    /// Paste clipboard text into the running shell.
+    fn paste_clipboard(self: &Rc<Self>) {
+        let Some(display) = gtk::gdk::Display::default() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        display
+            .clipboard()
+            .read_text_async(None::<&gio::Cancellable>, move |res| {
+                let Ok(Some(text)) = res else { return };
+                let Some(panel) = weak.upgrade() else {
+                    return;
+                };
+                if panel.pty.borrow().is_none() {
+                    return;
+                }
+                panel.write(text.as_bytes());
+            });
+    }
+
     /// Handle a key press while the terminal has focus. Returns true when
     /// the key was consumed.
-    pub fn handle_key(&self, key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
+    pub fn handle_key(self: &Rc<Self>, key: gtk::gdk::Key, state: gtk::gdk::ModifierType) -> bool {
         use gtk::gdk::Key;
         let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
         let alt = state.contains(gtk::gdk::ModifierType::ALT_MASK);
+        let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
+        if ctrl && shift {
+            let ch = key.to_unicode().map(|c| c.to_ascii_lowercase());
+            if matches!(key, Key::c | Key::C) || ch == Some('c') {
+                self.copy_selection();
+                return true;
+            }
+            if matches!(key, Key::v | Key::V) || ch == Some('v') {
+                self.paste_clipboard();
+                return true;
+            }
+            // Leave other Ctrl+Shift chords to the window shortcuts.
+            return false;
+        }
         let seq: Option<Vec<u8>> = match key {
             Key::Return | Key::KP_Enter => Some(b"\r".to_vec()),
             Key::BackSpace => Some(vec![0x7f]),

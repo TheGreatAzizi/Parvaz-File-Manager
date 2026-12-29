@@ -18,8 +18,6 @@ extern "C" {
     fn FcConfigAppFontAddFile(config: *mut std::ffi::c_void, file: *const std::ffi::c_char) -> i32;
 }
 
-pub const FAMILY: &str = "Vazirmatn";
-
 const FILES: &[(&str, &[u8])] = &[
     (
         "Vazirmatn-Regular.ttf",

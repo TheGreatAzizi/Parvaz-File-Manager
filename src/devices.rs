@@ -59,7 +59,6 @@ pub enum DeviceKind {
 
 #[derive(Clone)]
 pub struct Device {
-    pub id: String,
     pub label: String,
     pub tooltip: String,
     pub icon: gio::Icon,
@@ -87,18 +86,6 @@ fn is_system_path(path: &Path) -> bool {
         || s == "/proc"
         || s == "/sys"
         || s == "/dev"
-}
-
-/// Ask GIO for a friendly name of the volume/drive behind a mount.
-fn mount_device_id(mount: &gio::Mount, volume: Option<&gio::Volume>) -> Option<String> {
-    volume
-        .and_then(|v| v.identifier("unix-device"))
-        .or_else(|| {
-            mount
-                .volume()
-                .and_then(|v| v.identifier("unix-device"))
-        })
-        .map(|s| s.to_string())
 }
 
 /// Enumerate GIO mounts + volumes (must run on the main thread).
@@ -146,7 +133,6 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
         mounted_paths.insert(root.clone());
         let can_unmount = !is_system_path(&root) && (mount.can_unmount() || volume.is_some());
         out.push(Device {
-            id: format!("mount:{}", root_text),
             label,
             tooltip: tip,
             icon,
@@ -205,7 +191,6 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
         }
         let can_unmount = mount_path.as_ref().map(|p| !is_system_path(p)).unwrap_or(false);
         out.push(Device {
-            id: format!("volume:{}", unix_dev.clone().unwrap_or_else(|| name.clone())),
             label: name,
             tooltip: tip,
             icon: volume.icon(),
@@ -243,7 +228,6 @@ fn block_to_device(block: &BlockDevice) -> Device {
     // System partitions (/, /boot, ...) must never be unmounted from here.
     let can_unmount = mounted.is_some() && !block.hint_system && !is_system_path(mounted.as_deref().unwrap_or(Path::new("/")));
     Device {
-        id: format!("block:{}", block.object_path),
         label: block.label.clone(),
         tooltip: tip,
         icon: gio::ThemedIcon::new(icon_name).upcast(),
@@ -471,7 +455,6 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
         }
         let can_unmount = mount_path.is_some();
         out.push(Device {
-            id: format!("kernel:{dev}"),
             label,
             tooltip: tip,
             icon: gio::ThemedIcon::new(icon).upcast(),
@@ -503,7 +486,6 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
                 .filter(|h| !h.is_empty())
                 .unwrap_or_else(|| fallback.to_string());
             out.push(Device {
-                id: format!("gvfs:{fname}"),
                 label,
                 tooltip: i18n::mounted_at(&path.to_string_lossy()),
                 icon: gio::ThemedIcon::new(icon).upcast(),
@@ -541,7 +523,6 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
             let bus = read_trim(&d.join("busnum"));
             let devnum = read_trim(&d.join("devnum"));
             out.push(Device {
-                id: format!("usb:{bus}:{devnum}"),
                 label: product,
                 tooltip: i18n::tr("phone_not_mounted").to_string(),
                 icon: gio::ThemedIcon::new("phone-symbolic").upcast(),
@@ -965,9 +946,13 @@ pub fn fetch_udisks_blocks() -> Vec<BlockDevice> {
     parse_managed_objects(&reply)
 }
 
-/// Keep `conn` alive while subscribed to UDisks2 change notifications.
-pub fn watch_udisks(app: Weak<AppState>) -> Option<gio::DBusConnection> {
-    let conn = gio::bus_get_sync(gio::BusType::System, None::<&gio::Cancellable>).ok()?;
+/// Keep subscriptions (and the D-Bus connection they own) alive while
+/// listening for UDisks2 change notifications.
+pub fn watch_udisks(app: Weak<AppState>) -> Vec<gio::SignalSubscription> {
+    let Ok(conn) = gio::bus_get_sync(gio::BusType::System, None::<&gio::Cancellable>) else {
+        return Vec::new();
+    };
+    let mut subscriptions = Vec::new();
     for (iface, member, path) in [
         (
             "org.freedesktop.DBus.ObjectManager",
@@ -989,21 +974,21 @@ pub fn watch_udisks(app: Weak<AppState>) -> Option<gio::DBusConnection> {
         ),
     ] {
         let weak = app.clone();
-        conn.signal_subscribe(
+        subscriptions.push(conn.subscribe_to_signal(
             Some("org.freedesktop.UDisks2"),
             Some(iface),
             Some(member),
             path,
             None,
             gio::DBusSignalFlags::NONE,
-            move |_, _, _, _, _, _| {
+            move |_| {
                 if let Some(a) = weak.upgrade() {
                     crate::sidebar::Sidebar::schedule_rebuild(&a.sidebar);
                 }
             },
-        );
+        ));
     }
-    Some(conn)
+    subscriptions
 }
 
 /// Also subscribe to UDisks2 object-manager signals even if no connection was

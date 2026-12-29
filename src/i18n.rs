@@ -195,6 +195,7 @@ fn en(key: &str) -> &'static str {
         "skip_existing" => "Skip Existing",
         "replace" => "Replace",
         "copy_into_self" => "Cannot copy or move a folder into itself.",
+        "move_onto_ancestor" => "Cannot replace a folder that contains the item being moved.",
         "path_copied" => "Path copied",
         "no_terminal" => "No terminal emulator found. Install kitty or set PARVAZ_TERMINAL.",
         "subfolders_tooltip" => "Also search inside subfolders",
@@ -529,6 +530,7 @@ fn fa(key: &str) -> &'static str {
         "skip_existing" => "نادیده‌گرفتن موجودها",
         "replace" => "جایگزینی",
         "copy_into_self" => "پوشه را نمی‌توان درون خودش رونوشت یا جابه‌جا کرد.",
+        "move_onto_ancestor" => "پوشه‌ای که آیتم در حال جابه‌جایی را در خود دارد نمی‌تواند جایگزین شود.",
         "path_copied" => "نشانی رونوشت شد",
         "no_terminal" => "ترمینالی پیدا نشد. kitty را نصب کنید یا PARVAZ_TERMINAL را تنظیم کنید.",
         "subfolders_tooltip" => "جستجو در زیرپوشه‌ها هم انجام شود",
@@ -883,13 +885,6 @@ pub fn search_truncated_note(limit: usize) -> String {
     match lang() {
         Lang::En => format!("first {limit} results"),
         Lang::Fa => format!("{limit} نتیجهٔ نخست"),
-    }
-}
-
-pub fn pinned_count(n: usize) -> String {
-    match lang() {
-        Lang::En => if n == 1 { "1 folder pinned".into() } else { format!("{n} folders pinned") },
-        Lang::Fa => format!("{n} پوشه نشان‌شده"),
     }
 }
 

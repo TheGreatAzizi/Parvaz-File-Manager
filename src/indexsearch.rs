@@ -30,14 +30,9 @@ struct State {
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 
-fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let st = guard.get_or_insert_with(State::default);
-    f(st)
-}
-
 const MAX_ENTRIES: usize = 400_000;
 const MAX_DEPTH: usize = 24;
+const CACHE_HEADER: &str = "# parvaz index v2";
 
 fn cache_file() -> PathBuf {
     gtk::glib::user_cache_dir().join("parvaz").join("home-index.txt")
@@ -46,9 +41,8 @@ fn cache_file() -> PathBuf {
 fn skip_dir(name: &str) -> bool {
     matches!(
         name,
-        "node_modules" | ".cache" | ".git" | "__pycache__" | ".venv" | "venv" | ".cargo" | ".rustup" | "target"
-    ) && name != "target"
-        || matches!(name, "node_modules" | ".cache" | ".git" | "__pycache__" | ".venv" | "venv" | ".cargo" | ".rustup")
+        "node_modules" | ".cache" | ".git" | "__pycache__" | ".venv" | "venv" | ".cargo" | ".rustup"
+    )
 }
 
 /// Walk root and collect entries.
@@ -82,21 +76,127 @@ pub fn walk(root: &Path) -> Vec<Entry> {
     out
 }
 
+fn escape_cache_path(path: &Path) -> String {
+    if let Some(s) = path.to_str() {
+        let mut out = String::with_capacity(s.len());
+        for c in s.chars() {
+            match c {
+                '\\' => out.push_str("\\\\"),
+                '\t' => out.push_str("\\t"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                _ => out.push(c),
+            }
+        }
+        return out;
+    }
+    // Non-UTF-8 Unix path: encode raw bytes so the cache line survives.
+    let mut out = String::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        for &b in path.as_os_str().as_bytes() {
+            match b {
+                b'\\' => out.push_str("\\\\"),
+                b'\t' => out.push_str("\\t"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                0x20..=0x7e => out.push(b as char),
+                _ => out.push_str(&format!("\\x{b:02x}")),
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        out = escape_cache_path(Path::new(&path.to_string_lossy().into_owned()));
+    }
+    out
+}
+
+fn unescape_cache_path(s: &str) -> PathBuf {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        if i >= bytes.len() {
+            out.push(b'\\');
+            break;
+        }
+        match bytes[i] {
+            b't' => {
+                out.push(b'\t');
+                i += 1;
+            }
+            b'n' => {
+                out.push(b'\n');
+                i += 1;
+            }
+            b'r' => {
+                out.push(b'\r');
+                i += 1;
+            }
+            b'\\' => {
+                out.push(b'\\');
+                i += 1;
+            }
+            b'x' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+                if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    out.push(v);
+                    i += 3;
+                } else {
+                    out.push(b'\\');
+                    out.push(b'x');
+                    i += 1;
+                }
+            }
+            other => {
+                out.push(b'\\');
+                out.push(other);
+                i += 1;
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(out))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+    }
+}
+
+fn parse_cache_line(line: &str, escaped: bool) -> Option<Entry> {
+    let (kind, raw_path) = line.split_once('\t')?;
+    let path = if escaped {
+        unescape_cache_path(raw_path)
+    } else {
+        PathBuf::from(raw_path)
+    };
+    let name = path.file_name()?.to_string_lossy().to_string();
+    Some(Entry {
+        name_norm: model::normalize_search(&name),
+        path,
+        is_dir: kind == "d",
+    })
+}
+
 fn load_disk() -> Vec<Entry> {
     let Ok(text) = fs::read_to_string(cache_file()) else {
         return Vec::new();
     };
+    let escaped = text.starts_with(CACHE_HEADER);
     text.lines()
-        .filter_map(|line| {
-            let (kind, path) = line.split_once('\t')?;
-            let path = PathBuf::from(path);
-            let name = path.file_name()?.to_string_lossy().to_string();
-            Some(Entry {
-                name_norm: model::normalize_search(&name),
-                path,
-                is_dir: kind == "d",
-            })
-        })
+        .skip(usize::from(escaped))
+        .filter_map(|line| parse_cache_line(line, escaped))
         .collect()
 }
 
@@ -105,16 +205,22 @@ fn save_disk(entries: &[Entry]) {
     if let Some(parent) = file.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let mut text = String::new();
+    let mut text = String::from(CACHE_HEADER);
+    text.push('\n');
     for e in entries {
         text.push(if e.is_dir { 'd' } else { 'f' });
         text.push('\t');
-        text.push_str(&e.path.to_string_lossy());
+        text.push_str(&escape_cache_path(&e.path));
         text.push('\n');
     }
-    let tmp = file.with_extension("tmp");
+    let tmp = file.with_file_name(format!(
+        "home-index.tmp-{}",
+        std::process::id()
+    ));
     if fs::write(&tmp, text).is_ok() {
         let _ = fs::rename(&tmp, &file);
+    } else {
+        let _ = fs::remove_file(&tmp);
     }
 }
 
@@ -127,6 +233,10 @@ pub fn ensure_index(max_age: Duration) {
         if st.entries.is_empty() {
             st.entries = Arc::new(load_disk());
         }
+        // The on-disk cache is only as fresh as its modification time.
+        if st.built_at.is_none() {
+            st.built_at = fs::metadata(cache_file()).ok().and_then(|m| m.modified().ok());
+        }
     }
     let fresh = st
         .built_at
@@ -137,12 +247,12 @@ pub fn ensure_index(max_age: Duration) {
         return;
     }
     st.building = true;
-    drop(st);
+    drop(guard);
     std::thread::spawn(|| {
         let entries = walk(&gtk::glib::home_dir());
         save_disk(&entries);
         let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let st = guard.get_or_insert_with(State::default);
+        let st = guard.get_or_insert_with(State::default);
         st.entries = Arc::new(entries);
         st.built_at = Some(SystemTime::now());
         st.building = false;
@@ -168,7 +278,7 @@ pub fn search(query: &str, limit: usize) -> Vec<Entry> {
     }
     let entries = {
         let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let st = guard.get_or_insert_with(State::default);
+        let st = guard.get_or_insert_with(State::default);
         if !st.loaded_disk {
             st.loaded_disk = true;
             if st.entries.is_empty() {
@@ -227,4 +337,31 @@ mod tests {
         assert!(!skip_dir("Documents"));
         assert!(!skip_dir("target"));
     }
+    #[test]
+    fn cache_escapes_special_paths() {
+        for raw in [
+            "/tmp/a\tb\nc\\d.txt",
+            "/home/کاربر/گزارش نهایی.txt",
+        ] {
+            let path = PathBuf::from(raw);
+            let encoded = escape_cache_path(&path);
+            assert!(!encoded.contains('\n'));
+            assert!(!encoded.contains('\t'));
+            assert_eq!(unescape_cache_path(&encoded), path);
+        }
+        let entry = parse_cache_line("d\t/tmp/x\\ny", true).unwrap();
+        assert_eq!(entry.path, PathBuf::from("/tmp/x\ny"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cache_escapes_non_utf8_path() {
+        use std::os::unix::ffi::OsStringExt;
+        let path = PathBuf::from(std::ffi::OsString::from_vec(vec![
+            b'/', b't', b'm', b'p', b'/', 0xff, b'.', b't', b'x', b't',
+        ]));
+        let encoded = escape_cache_path(&path);
+        assert_eq!(unescape_cache_path(&encoded), path);
+    }
+
 }

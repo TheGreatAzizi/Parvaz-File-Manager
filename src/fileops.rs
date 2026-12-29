@@ -40,7 +40,6 @@ pub enum Job {
 
 #[derive(Debug)]
 pub struct OpOutcome {
-    pub ok: bool,
     pub cancelled: bool,
     pub summary: String,
     pub error: Option<String>,
@@ -51,12 +50,14 @@ enum Poke {
     Done(OpOutcome),
 }
 
+#[derive(Debug)]
 enum Fail {
     Cancelled,
     Msg(String),
 }
 
 impl Fail {
+    #[cfg(test)]
     fn msg(self) -> String {
         match self {
             Fail::Cancelled => String::new(),
@@ -239,6 +240,84 @@ fn compute_total(src: &Path) -> u64 {
     0
 }
 
+/// Canonical path of `path` without following a symlink in its final
+/// component, so a moved symlink is compared as the link itself rather than
+/// its target.
+fn canonical_entry(path: &Path) -> Option<PathBuf> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let name = path.file_name()?;
+    fs::canonicalize(parent).ok().map(|p| p.join(name))
+}
+
+/// Resolve `path` to a canonical absolute path even when its final component
+/// (or a trailing chain of components) does not exist yet. Symbolic links in
+/// the existing prefix are resolved, so copy/move self-containment checks
+/// cannot be bypassed through a symlinked destination folder.
+fn canonicalize_allow_missing(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path;
+    loop {
+        let name = cur.file_name()?;
+        tail.push(name.to_os_string());
+        cur = cur.parent()?;
+        let base = if cur.as_os_str().is_empty() {
+            fs::canonicalize(".").ok()
+        } else {
+            fs::canonicalize(cur).ok()
+        };
+        if let Some(mut out) = base {
+            for comp in tail.iter().rev() {
+                out.push(comp);
+            }
+            return Some(out);
+        }
+    }
+}
+
+/// Refuse to copy an item onto itself or a real directory into its own
+/// subtree. Without this, copying /a through a symlink into /a/sub would
+/// recurse forever until the disk or path limit is hit.
+fn validate_copy_destination(src: &Path, dst: &Path) -> Result<(), Fail> {
+    let meta = fs::symlink_metadata(src).map_err(io_fail)?;
+    let src_is_dir = meta.file_type().is_dir();
+    let src_entry = canonical_entry(src).or_else(|| canonicalize_allow_missing(src));
+    let dst_canon = canonicalize_allow_missing(dst);
+    if let (Some(src_entry), Some(dst_canon)) = (src_entry.as_ref(), dst_canon.as_ref()) {
+        if src_entry == dst_canon {
+            return Err(Fail::Msg(if src_is_dir {
+                crate::i18n::tr("copy_into_self").to_string()
+            } else {
+                crate::i18n::tr("name_exists").to_string()
+            }));
+        }
+    }
+    if src_is_dir {
+        if let (Ok(canon_src), Some(canon_dst)) = (fs::canonicalize(src), dst_canon) {
+            if canon_dst.starts_with(&canon_src) {
+                return Err(Fail::Msg(crate::i18n::tr("copy_into_self").to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn copy_item(
+    src: &Path,
+    dst: &Path,
+    cancel: &AtomicBool,
+    on_bytes: &mut dyn FnMut(u64),
+) -> Result<(), Fail> {
+    check_cancel(cancel)?;
+    validate_copy_destination(src, dst)?;
+    copy_recursive(src, dst, cancel, on_bytes)
+}
+
 fn move_item(
     src: &Path,
     dst: &Path,
@@ -250,17 +329,42 @@ fn move_item(
     if src == dst {
         return Ok(());
     }
-    if overwrite && exists_no_follow(dst) {
-        remove_any(dst).map_err(io_fail)?;
-    }
-    // Refuse to move a directory inside itself.
-    if let Ok(canon_src) = fs::canonicalize(src) {
-        let parent = dst.parent().unwrap_or_else(|| Path::new("/"));
-        if let Ok(canon_parent) = fs::canonicalize(parent) {
+
+    let src_meta = fs::symlink_metadata(src).map_err(io_fail)?;
+    let src_is_dir = src_meta.file_type().is_dir();
+
+    // Validate before removing anything at the destination. Otherwise an
+    // invalid move such as /a -> /a/b would already have deleted /a/b.
+    if src_is_dir {
+        // Refuse to move a directory inside itself.
+        let dst_parent = dst
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        if let (Ok(canon_src), Ok(canon_parent)) =
+            (fs::canonicalize(src), fs::canonicalize(dst_parent))
+        {
             if canon_parent.starts_with(&canon_src) {
-                return Err(Fail::Msg("Cannot move a folder into itself".to_string()));
+                return Err(Fail::Msg(crate::i18n::tr("copy_into_self").to_string()));
             }
         }
+    }
+
+    if overwrite && exists_no_follow(dst) {
+        // If the existing destination is a real directory containing the
+        // source, removing it would delete the source too. Refuse first.
+        if let Ok(dst_meta) = fs::symlink_metadata(dst) {
+            if dst_meta.file_type().is_dir() {
+                if let (Some(canon_src), Ok(canon_dst)) =
+                    (canonical_entry(src), fs::canonicalize(dst))
+                {
+                    if canon_src.starts_with(&canon_dst) {
+                        return Err(Fail::Msg(crate::i18n::tr("move_onto_ancestor").to_string()));
+                    }
+                }
+            }
+        }
+        remove_any(dst).map_err(io_fail)?;
     }
     match fs::rename(src, dst) {
         Ok(()) => Ok(()),
@@ -306,7 +410,6 @@ fn outcome_for(name: &str, ok_count: usize, errors: Vec<String>) -> OpOutcome {
         Some(errors.join("\n"))
     };
     OpOutcome {
-        ok: errors.is_empty(),
         cancelled: false,
         summary,
         error,
@@ -315,7 +418,6 @@ fn outcome_for(name: &str, ok_count: usize, errors: Vec<String>) -> OpOutcome {
 
 fn cancelled_outcome() -> OpOutcome {
     OpOutcome {
-        ok: false,
         cancelled: true,
         summary: i18n::op_cancelled(),
         error: None,
@@ -348,7 +450,7 @@ fn execute(job: &Job, tx: &mpsc::Sender<Poke>, cancel: &AtomicBool) -> OpOutcome
                     done = done.saturating_add(delta);
                     emit(tx, done.min(total), total, &label);
                 };
-                match copy_recursive(src, dst, cancel, &mut cb) {
+                match copy_item(src, dst, cancel, &mut cb) {
                     Ok(()) => {
                         ok_count += 1;
                         // Account for empty files / dirs with zero bytes.
@@ -691,4 +793,118 @@ where
             dialog_delayed.present();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "parvaz-fileops-{}-{}-{}",
+            name,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn moving_folder_into_itself_keeps_existing_descendant() {
+        let dir = tmp("into-self");
+        let src = dir.join("a");
+        let dst = src.join("b");
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("keep.txt"), b"keep").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut cb = |_: u64| {};
+        let err = move_item(&src, &dst, true, &cancel, &mut cb).unwrap_err();
+        assert!(!err.msg().is_empty());
+        assert!(src.is_dir());
+        assert_eq!(fs::read(dst.join("keep.txt")).unwrap(), b"keep");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moving_into_existing_ancestor_does_not_delete_source() {
+        let dir = tmp("onto-ancestor");
+        let parent = dir.join("a");
+        let src = parent.join("b");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("keep.txt"), b"keep").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut cb = |_: u64| {};
+        let err = move_item(&src, &parent, true, &cancel, &mut cb).unwrap_err();
+        assert!(!err.msg().is_empty());
+        assert_eq!(fs::read(src.join("keep.txt")).unwrap(), b"keep");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overwrite_replaces_existing_file() {
+        let dir = tmp("overwrite");
+        let src = dir.join("new.txt");
+        let dst = dir.join("old.txt");
+        fs::write(&src, b"new").unwrap();
+        fs::write(&dst, b"old").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut cb = |_: u64| {};
+        move_item(&src, &dst, true, &cancel, &mut cb).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read(&dst).unwrap(), b"new");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn moving_symlink_into_target_directory_works() {
+        let dir = tmp("symlink");
+        let target = dir.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let dst = target.join("link");
+        let cancel = AtomicBool::new(false);
+        let mut cb = |_: u64| {};
+        move_item(&link, &dst, false, &cancel, &mut cb).unwrap();
+        assert!(!link.exists());
+        assert!(fs::symlink_metadata(&dst).unwrap().file_type().is_symlink());
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn copy_refuses_folder_into_itself_through_symlink() {
+        let dir = tmp("copy-self");
+        let src = dir.join("folder");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("keep.txt"), b"keep").unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&src, &link).unwrap();
+        let dst = link.join("copy");
+        let cancel = AtomicBool::new(false);
+        let mut cb = |_: u64| {};
+        let err = copy_item(&src, &dst, &cancel, &mut cb).unwrap_err();
+        assert!(!err.msg().is_empty());
+        assert!(!src.join("copy").exists());
+        assert_eq!(fs::read(src.join("keep.txt")).unwrap(), b"keep");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_refuses_file_onto_itself() {
+        let dir = tmp("copy-same-file");
+        let file = dir.join("same.txt");
+        fs::write(&file, b"data").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut cb = |_: u64| {};
+        let err = copy_item(&file, &file, &cancel, &mut cb).unwrap_err();
+        assert!(!err.msg().is_empty());
+        assert_eq!(fs::read(&file).unwrap(), b"data");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }

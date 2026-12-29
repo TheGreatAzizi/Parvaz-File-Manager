@@ -359,10 +359,10 @@ pub fn tags_dialog<F>(
     let rating_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     rating_row.set_halign(gtk::Align::Center);
     let rating = std::rc::Rc::new(std::cell::Cell::new(initial_rating.min(5)));
-    let buttons: std::rc::Rc<Vec<gtk::ToggleButton>> = std::rc::Rc::new(
+    let buttons: std::rc::Rc<Vec<gtk::Button>> = std::rc::Rc::new(
         (1..=5)
             .map(|_| {
-                let b = gtk::ToggleButton::new();
+                let b = gtk::Button::new();
                 b.add_css_class("flat");
                 b.add_css_class("parvaz-star");
                 b

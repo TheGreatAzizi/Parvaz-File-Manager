@@ -77,27 +77,93 @@ fn escape(s: &str) -> String {
     out
 }
 
-fn unescape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
+fn unescape_path(s: &str) -> PathBuf {
+    let bytes = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' {
+            out.push(bytes[i]);
+            i += 1;
             continue;
         }
-        match chars.next() {
-            Some('t') => out.push('\t'),
-            Some('n') => out.push('\n'),
-            Some('r') => out.push('\r'),
-            Some('\\') => out.push('\\'),
-            Some(other) => {
-                out.push('\\');
-                out.push(other);
+        i += 1;
+        if i >= bytes.len() {
+            out.push(b'\\');
+            break;
+        }
+        match bytes[i] {
+            b't' => {
+                out.push(b'\t');
+                i += 1;
             }
-            None => out.push('\\'),
+            b'n' => {
+                out.push(b'\n');
+                i += 1;
+            }
+            b'r' => {
+                out.push(b'\r');
+                i += 1;
+            }
+            b'\\' => {
+                out.push(b'\\');
+                i += 1;
+            }
+            b'x' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok();
+                if let Some(v) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                    out.push(v);
+                    i += 3;
+                } else {
+                    out.push(b'\\');
+                    out.push(b'x');
+                    i += 1;
+                }
+            }
+            other => {
+                out.push(b'\\');
+                out.push(other);
+                i += 1;
+            }
         }
     }
-    out
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(out))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(&out).into_owned())
+    }
+}
+
+fn escape_path(path: &Path) -> String {
+    if let Some(s) = path.to_str() {
+        return escape(s);
+    }
+    // Non-UTF-8 path (possible on Unix): escape raw bytes so the exact path
+    // survives a save/load round trip. Printable ASCII stays readable.
+    let mut out = String::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        for &b in path.as_os_str().as_bytes() {
+            match b {
+                b'\\' => out.push_str("\\\\"),
+                b'\t' => out.push_str("\\t"),
+                b'\n' => out.push_str("\\n"),
+                b'\r' => out.push_str("\\r"),
+                0x20..=0x7e => out.push(b as char),
+                _ => out.push_str(&format!("\\x{b:02x}")),
+            }
+        }
+        out
+    }
+    #[cfg(not(unix))]
+    {
+        escape(&path.to_string_lossy())
+    }
 }
 
 /// Split user input ("کار، مهم, فوری") into clean, de-duplicated tags.
@@ -127,7 +193,7 @@ pub fn decode(raw: &str) -> BTreeMap<PathBuf, Meta> {
         };
         let rating = r.trim().parse::<u8>().unwrap_or(0).min(5);
         let tags = parse_tags(t);
-        let path = PathBuf::from(unescape(p));
+        let path = unescape_path(p);
         let meta = Meta { tags, rating };
         if !meta.is_empty() {
             map.insert(path, meta);
@@ -146,7 +212,7 @@ pub fn encode(map: &BTreeMap<PathBuf, Meta>) -> String {
         out.push('\t');
         out.push_str(&meta.tags.join(","));
         out.push('\t');
-        out.push_str(&escape(&path.to_string_lossy()));
+        out.push_str(&escape_path(path));
         out.push('\n');
     }
     out
@@ -256,4 +322,16 @@ mod tests {
         assert_eq!(m.badge(), "a  ★★★☆☆");
         assert!(Meta::default().is_empty());
     }
+    #[cfg(unix)]
+    #[test]
+    fn roundtrip_non_utf8_path() {
+        use std::os::unix::ffi::OsStringExt;
+        let raw = std::ffi::OsString::from_vec(vec![b'/', b't', b'm', b'p', b'/', 0xff, b'.', b't', b'x', b't']);
+        let path = PathBuf::from(raw);
+        let mut map = BTreeMap::new();
+        map.insert(path.clone(), Meta { tags: vec!["x".into()], rating: 1 });
+        let encoded = encode(&map);
+        assert_eq!(decode(&encoded), map);
+    }
+
 }

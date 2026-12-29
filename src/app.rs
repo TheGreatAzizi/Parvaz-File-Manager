@@ -6,7 +6,7 @@ use crate::browser::Browser;
 use crate::config::{Config, SortColumn, ViewMode};
 use crate::dialogs;
 use crate::i18n;
-use crate::model::{self, Location, SortState};
+use crate::model::{Location, SortState};
 use crate::prefs;
 use crate::sidebar::Sidebar;
 use crate::theme;
@@ -34,7 +34,6 @@ pub struct AppState {
     pub header: adw::HeaderBar,
     pub toast_overlay: adw::ToastOverlay,
     pub tab_view: adw::TabView,
-    pub tab_bar: adw::TabBar,
     pub sidebar: Rc<Sidebar>,
     sidebar_revealer: gtk::Revealer,
     sidebar_button: gtk::ToggleButton,
@@ -329,7 +328,6 @@ impl AppState {
                 header,
                 toast_overlay,
                 tab_view,
-                tab_bar,
                 sidebar,
                 sidebar_revealer,
                 sidebar_button,
@@ -1827,6 +1825,9 @@ impl AppState {
         }
         match crate::details::create_links(&dir, &targets, i18n::tr("link_suffix")) {
             Ok(made) => {
+                if !made.is_empty() {
+                    self.record_undo(crate::undo::UndoEntry::Created { paths: made.clone() });
+                }
                 b.refresh_with_selection(made.first().cloned());
                 self.toast(i18n::tr("link_created"));
             }
@@ -2017,8 +2018,9 @@ fn uri_to_path(line: &str) -> Option<PathBuf> {
 }
 
 /// Helper used by main to open a path given on the command line.
+#[cfg(test)]
 pub fn resolve_initial_arg(arg: &str) -> PathBuf {
-    let p = model::expand_tilde(arg);
+    let p = crate::model::expand_tilde(arg);
     if p.is_absolute() {
         p
     } else {
@@ -2066,8 +2068,8 @@ mod tests {
 
     #[test]
     fn initial_arg_and_tilde_resolution() {
-        assert_eq!(model::expand_tilde("~"), glib::home_dir());
-        assert_eq!(model::expand_tilde("~/Documents"), glib::home_dir().join("Documents"));
+        assert_eq!(crate::model::expand_tilde("~"), glib::home_dir());
+        assert_eq!(crate::model::expand_tilde("~/Documents"), glib::home_dir().join("Documents"));
         assert!(resolve_initial_arg("~/Documents").is_absolute());
         assert_eq!(resolve_initial_arg("/tmp"), PathBuf::from("/tmp"));
         let rel = resolve_initial_arg("some/relative/path");
