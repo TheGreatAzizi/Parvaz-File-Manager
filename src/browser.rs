@@ -2970,6 +2970,29 @@ impl Browser {
             }
         }
     }
+
+    /// Show the "Open With" chooser for the selected files (folders are
+    /// ignored, since they open inside Parvaz).
+    pub fn open_with_selected(self: &Rc<Self>) {
+        if self.is_trash() {
+            return;
+        }
+        let files: Vec<PathBuf> = self
+            .selected()
+            .into_iter()
+            .filter(|d| !d.is_dir)
+            .map(|d| d.path)
+            .collect();
+        if files.is_empty() {
+            if let Some(app) = self.app.upgrade() {
+                app.toast(i18n::tr("select_file_first"));
+            }
+            return;
+        }
+        if let Some(app) = self.app.upgrade() {
+            app.open_with(&files);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3134,6 +3157,7 @@ impl Browser {
         let trash = self.is_trash();
         let n = sel.len();
         let any_dir = sel.iter().any(|d| d.is_dir);
+        let any_file = sel.iter().any(|d| !d.is_dir);
         let menu = gio::Menu::new();
 
         if trash {
@@ -3148,6 +3172,9 @@ impl Browser {
         }
 
         menu.append(Some(i18n::tr("open")), Some("win.open"));
+        if any_file {
+            menu.append(Some(i18n::tr("open_with")), Some("win.open-with"));
+        }
         menu.append(Some(i18n::tr("open_new_tab")), Some("win.open-tab"));
         if any_dir {
             menu.append(

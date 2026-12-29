@@ -94,6 +94,7 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 ### File operations
 
 - **Create, rename, duplicate** — new folder (`Ctrl+Shift+N`), new file (`Ctrl+Alt+N`), rename while preserving the extension (`F2`) and duplicate (`Ctrl+Shift+D`).
+- **Open With…** — right-click a file (or a multi-file selection) and pick *Open With…* to choose any installed application registered for its file type. Enable *Always use this application for this type of file* to make it the default for that type from then on.
 - **Copy, cut, paste** — `Ctrl+C` / `Ctrl+X` / `Ctrl+V`, plus copy path (`Ctrl+Shift+C`). The clipboard understands the GNOME/KDE `copy`/`cut` + `file://` URI format, so files copied in Nautilus, Dolphin or Parvaz can be pasted into each other.
 - **Copy to… / Move to…** — right-click the selection and pick *Copy to…* or *Move to…* to send files straight into another folder, without touching the clipboard.
 - **Batch rename** — select several files, right-click and choose *Batch Rename…* to edit all their names at once in a single window.

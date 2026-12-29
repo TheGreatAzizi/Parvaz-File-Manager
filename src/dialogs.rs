@@ -412,6 +412,102 @@ pub fn tags_dialog<F>(
     });
 }
 
+/// Choose an installed application to open one or more files with.
+pub fn open_with<F>(
+    parent: &impl IsA<gtk::Window>,
+    file_label: &str,
+    apps: Vec<gio::AppInfo>,
+    default_app: Option<&gio::AppInfo>,
+    on_open: F,
+) where
+    F: FnOnce(gio::AppInfo, bool) + 'static,
+{
+    let body = format!(
+        "{} {}",
+        i18n::tr("open_with_choose"),
+        file_label
+    );
+    let dialog = adw::MessageDialog::new(
+        Some(parent),
+        Some(i18n::tr("open_with_title")),
+        Some(&body),
+    );
+    dialog.set_body_use_markup(false);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.set_size_request(380, -1);
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    list.add_css_class("boxed-list");
+
+    let mut default_idx = 0usize;
+    for (i, app) in apps.iter().enumerate() {
+        let row = adw::ActionRow::new();
+        row.set_title(&app.name());
+        row.set_activatable(true);
+        let icon = match app.icon() {
+            Some(icon) => gtk::Image::from_gicon(&icon),
+            None => gtk::Image::from_icon_name("application-x-executable"),
+        };
+        icon.set_pixel_size(32);
+        row.add_prefix(&icon);
+        if default_app.map(|d| d.equal(app)).unwrap_or(false) {
+            default_idx = i;
+            let badge = gtk::Label::new(Some(i18n::tr("default_app")));
+            badge.add_css_class("dim-label");
+            row.add_suffix(&badge);
+        }
+        list.append(&row);
+    }
+    let scroll = gtk::ScrolledWindow::new();
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_min_content_height(200);
+    scroll.set_max_content_height(320);
+    scroll.set_propagate_natural_height(true);
+    scroll.set_child(Some(&list));
+    content.append(&scroll);
+
+    let remember = gtk::CheckButton::with_label(i18n::tr("always_use_app"));
+    content.append(&remember);
+    dialog.set_extra_child(Some(&content));
+
+    dialog.add_response("cancel", i18n::tr("cancel"));
+    dialog.add_response("open", i18n::tr("open"));
+    dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("open"));
+    dialog.set_close_response("cancel");
+
+    if let Some(row) = list.row_at_index(default_idx as i32) {
+        list.select_row(Some(&row));
+    }
+
+    {
+        let dlg = dialog.clone();
+        list.connect_row_activated(move |_, _| dlg.response("open"));
+    }
+    let list_focus = list.clone();
+    glib::timeout_add_local_once(Duration::from_millis(100), move || {
+        if list_focus.root().is_some() {
+            list_focus.grab_focus();
+        }
+    });
+
+    let selected_list = list.clone();
+    let remember_btn = remember.clone();
+    dialog.choose(None::<&gio::Cancellable>, move |response| {
+        if response != "open" {
+            return;
+        }
+        let Some(row) = selected_list.selected_row() else {
+            return;
+        };
+        let Some(app) = apps.get(row.index() as usize).cloned() else {
+            return;
+        };
+        on_open(app, remember_btn.is_active());
+    });
+}
+
 /// A search window listing paths; activating a row opens it.
 pub fn search_window<Q, S, O>(
     parent: &impl IsA<gtk::Window>,

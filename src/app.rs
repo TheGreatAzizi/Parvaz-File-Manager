@@ -1029,6 +1029,51 @@ impl AppState {
         }
     }
 
+    /// Show the application chooser for `paths` and launch the chosen app,
+    /// optionally making it the default for the file's content type.
+    pub fn open_with(self: &Rc<Self>, paths: &[PathBuf]) {
+        let Some(first) = paths.first() else { return };
+        let content_type = crate::openwith::content_type_for(first);
+        let apps = crate::openwith::applications_for(&content_type);
+        if apps.is_empty() {
+            self.toast(i18n::tr("open_with_no_apps"));
+            return;
+        }
+        let default_app = gio::AppInfo::default_for_type(&content_type, false);
+        let file_label = if paths.len() == 1 {
+            first
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| first.to_string_lossy().to_string())
+        } else {
+            i18n::n_items(paths.len())
+        };
+        let weak = Rc::downgrade(self);
+        let paths = paths.to_vec();
+        let content_type_for_cb = content_type.clone();
+        dialogs::open_with(
+            &self.window,
+            &file_label,
+            apps,
+            default_app.as_ref(),
+            move |app_info, remember| {
+                let Some(this) = weak.upgrade() else { return };
+                if remember {
+                    if let Err(e) = app_info.set_as_default_for_type(&content_type_for_cb) {
+                        this.toast(&format!(
+                            "{}: {}",
+                            i18n::tr("open_with_default_failed"),
+                            e
+                        ));
+                    }
+                }
+                if let Err(e) = crate::openwith::launch(&app_info, &paths) {
+                    this.toast(&format!("{}: {}", i18n::tr("open_with_failed"), e));
+                }
+            },
+        );
+    }
+
     pub fn open_terminal(&self, dir: &Path) {
         let dir_str = dir.to_string_lossy().to_string();
         // PARVAZ_TERMINAL wins, then the command configured in Preferences.
@@ -1341,6 +1386,11 @@ impl AppState {
                 b.open_selected(false);
             }
         });
+        self.add_simple("win.open-with", |app| {
+            if let Some(b) = app.controlled_browser() {
+                b.open_with_selected();
+            }
+        });
         self.add_simple("win.open-tab", |app| {
             if let Some(b) = app.controlled_browser() {
                 b.open_selected(true);
@@ -1523,7 +1573,9 @@ impl AppState {
             return;
         };
         let trash = b.is_trash();
-        let n = b.selected().len();
+        let selected = b.selected();
+        let n = selected.len();
+        let any_file = selected.iter().any(|d| !d.is_dir);
         let visible = b.visible_count();
         let has_clip = self.clip.borrow().is_some();
         let has_closed = !self.closed_tabs.borrow().is_empty();
@@ -1561,6 +1613,7 @@ impl AppState {
         set("win.about", true);
 
         set("win.open", !trash && n > 0);
+        set("win.open-with", !trash && any_file);
         set("win.open-tab", !trash && n > 0);
         set("win.open-terminal", !trash);
         set("win.copy", !trash && n > 0);
