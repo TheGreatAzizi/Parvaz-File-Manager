@@ -804,7 +804,7 @@ window.parvaz-properties-window headerbar {
 }
 
 .parvaz-column {
-  border-inline-end: 1px solid @parvaz_border;
+  border-right: 1px solid @parvaz_border;
 }
 
 .parvaz-column-view {
@@ -814,7 +814,17 @@ window.parvaz-properties-window headerbar {
 /* ----- Split view (second panel) ------------------------------------------- */
 
 .parvaz-companion {
-  border-inline-start: 1px solid @parvaz_border;
+  border-left: 1px solid @parvaz_border;
+}
+
+window.parvaz-window:dir(rtl) .parvaz-column {
+  border-right: none;
+  border-left: 1px solid @parvaz_border;
+}
+
+window.parvaz-window:dir(rtl) .parvaz-companion {
+  border-left: none;
+  border-right: 1px solid @parvaz_border;
 }
 
 /* ----- Scrollbars (thin, overlay, Finder-like) ----------------------------- */
