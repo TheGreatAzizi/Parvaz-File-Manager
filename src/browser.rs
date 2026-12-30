@@ -9,6 +9,7 @@ use crate::dialogs;
 use crate::fileops::{self, Job};
 use crate::i18n;
 use crate::model::{self, FileData, Location, SortState};
+use crate::network_page::NetworkPage;
 use crate::overview::Overview;
 use crate::preview::Preview;
 use gtk::gdk;
@@ -86,6 +87,7 @@ pub struct Browser {
     // Content area.
     content_stack: gtk::Stack,
     overview: Rc<Overview>,
+    network_page: Rc<NetworkPage>,
     column_header: gtk::Box,
     list_view: gtk::ListView,
     grid_view: gtk::GridView,
@@ -931,6 +933,7 @@ impl Browser {
             loading_box.append(&loading_label);
 
             let overview = Overview::new(weak_app.clone());
+            let network_page = NetworkPage::new(weak_app.clone());
 
             let content_stack = gtk::Stack::new();
             content_stack.set_hexpand(true);
@@ -941,6 +944,7 @@ impl Browser {
             content_stack.add_named(&grid_scroll, Some("grid"));
             content_stack.add_named(&column_view.widget, Some("columns"));
             content_stack.add_named(&overview.widget, Some("overview"));
+            content_stack.add_named(&network_page.widget, Some("network"));
             content_stack.add_named(&status_page, Some("status"));
             content_stack.add_named(&loading_box, Some("loading"));
             content_stack.set_visible_child_name("loading");
@@ -1318,6 +1322,7 @@ impl Browser {
                 suppress_search_change: Cell::new(false),
                 content_stack,
                 overview,
+                network_page,
                 column_header,
                 list_view,
                 grid_view,
@@ -1395,7 +1400,7 @@ impl Browser {
     pub fn current_dir(&self) -> Option<PathBuf> {
         match &*self.location.borrow() {
             Location::Local(p) => Some(p.clone()),
-            Location::Trash | Location::Computer => None,
+            Location::Trash | Location::Computer | Location::Network => None,
         }
     }
 
@@ -1405,6 +1410,10 @@ impl Browser {
 
     pub fn is_computer(&self) -> bool {
         self.location.borrow().is_computer()
+    }
+
+    pub fn is_network(&self) -> bool {
+        self.location.borrow().is_network()
     }
 
     pub fn tab_title(&self) -> String {
@@ -1444,6 +1453,7 @@ impl Browser {
             match &*self.location.borrow() {
                 Location::Trash => "user-trash-symbolic",
                 Location::Computer => "computer-symbolic",
+                Location::Network => "network-workgroup-symbolic",
                 Location::Local(p) if *p == glib::home_dir() => "user-home-symbolic",
                 Location::Local(_) => "folder-symbolic",
             }
@@ -1498,6 +1508,15 @@ impl Browser {
                     Some("computer-symbolic"),
                     i18n::tr("computer"),
                     i18n::tr("computer"),
+                    true,
+                );
+            }
+            Location::Network => {
+                self.add_crumb_button(
+                    Location::Network,
+                    Some("network-workgroup-symbolic"),
+                    i18n::tr("local_network"),
+                    i18n::tr("local_network_subtitle"),
                     true,
                 );
             }
@@ -1647,13 +1666,13 @@ impl Browser {
     }
 
     fn update_search_for_location(&self) {
-        let computer = self.is_computer();
+        let overview = self.location.borrow().is_overview_page();
         let trash = self.is_trash();
-        self.subfolders.set_sensitive(!trash && !computer);
+        self.subfolders.set_sensitive(!trash && !overview);
         self.search_btn
-            .set_sensitive(!computer && !self.column_mode.get());
+            .set_sensitive(!overview && !self.column_mode.get());
         let sub_on =
-            self.subfolders.is_active() && !trash && !computer && self.current_dir().is_some();
+            self.subfolders.is_active() && !trash && !overview && self.current_dir().is_some();
         let placeholder = if sub_on {
             i18n::tr("search_results_placeholder")
         } else {
@@ -1669,7 +1688,7 @@ impl Browser {
             None => match &*self.location.borrow() {
                 Location::Local(p) => model::display_path(p),
                 Location::Trash => "trash:///".to_string(),
-                Location::Computer => String::new(),
+                Location::Computer | Location::Network => String::new(),
             },
         };
         self.crumb_stack.set_visible_child_name("location");
@@ -1789,7 +1808,13 @@ impl Browser {
     fn enter_location(self: &Rc<Self>, loc: Location) {
         self.hide_location_edit();
         self.close_search(false, false);
+        let is_network = loc.is_network();
         *self.location.borrow_mut() = loc;
+        if is_network {
+            if let Some(app) = self.app.upgrade() {
+                app.sidebar.ensure_lan_scanned();
+            }
+        }
         // External navigation resets the column view; navigation that comes
         // from inside the column view (folder selection) must not.
         let internal = self.column_nav.replace(false);
@@ -1874,7 +1899,7 @@ impl Browser {
     }
 
     pub fn reload(self: &Rc<Self>) {
-        if self.is_computer() {
+        if self.location.borrow().is_overview_page() {
             self.load_current();
             return;
         }
@@ -1919,11 +1944,15 @@ impl Browser {
         let gen = self.generation.get().wrapping_add(1);
         self.generation.set(gen);
         *self.load_error.borrow_mut() = None;
-        if loc.is_computer() {
+        if loc.is_overview_page() {
             self.loading.set(false);
             self.store.remove_all();
             self.free_space.set(None);
-            self.overview.refresh();
+            if loc.is_network() {
+                self.network_page.refresh();
+            } else {
+                self.overview.refresh();
+            }
             self.refresh_ui_state();
             self.notify_tab_changed();
             return;
@@ -1937,7 +1966,7 @@ impl Browser {
             let res = match &loc {
                 Location::Local(p) => model::load_directory(p, show_hidden),
                 Location::Trash => model::load_trash(show_hidden),
-                Location::Computer => Ok(Vec::new()),
+                Location::Computer | Location::Network => Ok(Vec::new()),
             };
             let _ = tx.send((gen, res));
         });
@@ -1972,7 +2001,7 @@ impl Browser {
                 self.store.splice(0, 0, &objs);
                 let space = match &*self.location.borrow() {
                     Location::Local(dir) => model::free_space_bytes(dir),
-                    Location::Trash | Location::Computer => None,
+                    Location::Trash | Location::Computer | Location::Network => None,
                 };
                 self.free_space.set(space);
                 self.filter.changed(gtk::FilterChange::Different);
@@ -2009,7 +2038,7 @@ impl Browser {
         let file = match &loc {
             Location::Local(p) => gio::File::for_path(p),
             Location::Trash => gio::File::for_uri("trash:///"),
-            Location::Computer => return,
+            Location::Computer | Location::Network => return,
         };
         let Ok(monitor) =
             file.monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, None::<&gio::Cancellable>)
@@ -2121,7 +2150,7 @@ impl Browser {
 
 impl Browser {
     pub fn open_search(self: &Rc<Self>, prefill: Option<&str>) {
-        if self.is_computer() {
+        if self.location.borrow().is_overview_page() {
             return;
         }
         self.search_open.set(true);
@@ -2147,7 +2176,7 @@ impl Browser {
     }
 
     pub fn toggle_search_focus(self: &Rc<Self>) {
-        if self.column_mode.get() || self.is_computer() {
+        if self.column_mode.get() || self.location.borrow().is_overview_page() {
             return;
         }
         if self.search_open.get() {
@@ -2353,7 +2382,7 @@ impl Browser {
     }
 
     pub fn type_ahead(self: &Rc<Self>, ch: char) {
-        if self.is_computer() {
+        if self.location.borrow().is_overview_page() {
             return;
         }
         if self.column_mode.get() {
@@ -2426,11 +2455,14 @@ impl Browser {
         }
     }
 
-    /// Rebuild the "This PC" overview after device/mount changes, including
-    /// the split-view companion panel.
+    /// Rebuild the "This PC" / local-network pages after device, mount or LAN
+    /// discovery changes, including the split-view companion panel.
     pub fn refresh_overview(self: &Rc<Self>) {
         if self.is_computer() {
             self.overview.refresh();
+            self.update_status();
+        } else if self.is_network() {
+            self.network_page.refresh();
             self.update_status();
         }
         if let Some(c) = self.companion() {
@@ -2441,6 +2473,11 @@ impl Browser {
     fn update_view_page(&self) {
         if self.is_computer() {
             self.content_stack.set_visible_child_name("overview");
+            self.column_header.set_visible(false);
+            return;
+        }
+        if self.is_network() {
+            self.content_stack.set_visible_child_name("network");
             self.column_header.set_visible(false);
             return;
         }
@@ -2498,6 +2535,17 @@ impl Browser {
         if self.is_computer() {
             self.status_label
                 .set_text(&i18n::devices_count(self.overview.device_count()));
+            self.space_label.set_text("");
+            self.space_label.set_visible(false);
+            return;
+        }
+        if self.is_network() {
+            let status = self
+                .app
+                .upgrade()
+                .map(|app| app.sidebar.lan_state().status_text())
+                .unwrap_or_default();
+            self.status_label.set_text(&status);
             self.space_label.set_text("");
             self.space_label.set_visible(false);
             return;
@@ -2592,8 +2640,9 @@ impl Browser {
                 )));
             }
         }
-        self.search_btn
-            .set_sensitive(mode != ViewMode::Columns && !self.is_computer());
+        self.search_btn.set_sensitive(
+            mode != ViewMode::Columns && !self.location.borrow().is_overview_page(),
+        );
         if self.column_mode.get() {
             self.sync_column_root();
         }
@@ -2710,7 +2759,9 @@ impl Browser {
     fn sync_column_root(&self) {
         match self.current_location() {
             Location::Local(dir) => self.column_view.set_root(Some(&dir)),
-            Location::Trash | Location::Computer => self.column_view.set_root(None),
+            Location::Trash | Location::Computer | Location::Network => {
+                self.column_view.set_root(None)
+            }
         }
     }
 
@@ -3321,7 +3372,7 @@ impl Browser {
     }
 
     pub fn show_empty_menu(self: &Rc<Self>, widget: &gtk::Widget, x: f64, y: f64) {
-        if self.is_computer() {
+        if self.location.borrow().is_overview_page() {
             return;
         }
         let menu = gio::Menu::new();

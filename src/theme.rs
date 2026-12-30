@@ -845,6 +845,7 @@ fn build_css(system_dark: bool, mode: ThemeMode) -> (String, bool) {
     let palette = Palette::from_map(&map, hint);
     let dark = palette.dark;
     let mut css = palette.to_css();
+    css.push_str(&crate::fonts::font_css());
     css.push_str(imp::APP_CSS);
     (css, dark)
 }

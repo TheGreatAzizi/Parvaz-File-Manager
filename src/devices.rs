@@ -166,9 +166,8 @@ impl DiskUsage {
 }
 
 /// Query capacity and free space for the filesystem containing `path`.
-/// Returns `None` for pseudo filesystems, inaccessible paths and platforms
-/// without a total-size attribute, so callers can hide the usage bar.
-#[cfg(unix)]
+/// Returns `None` for pseudo filesystems and inaccessible paths, so callers
+/// can hide the usage bar.
 pub fn disk_usage(path: &Path) -> Option<DiskUsage> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
@@ -192,31 +191,6 @@ pub fn disk_usage(path: &Path) -> Option<DiskUsage> {
         used: total.saturating_sub(free),
         free,
         available,
-    })
-}
-
-#[cfg(not(unix))]
-pub fn disk_usage(path: &Path) -> Option<DiskUsage> {
-    let file = gio::File::for_path(path);
-    let info = file
-        .query_filesystem_info(
-            "filesystem::free,filesystem::size",
-            None::<&gio::Cancellable>,
-        )
-        .ok()?;
-    if !info.has_attribute("filesystem::free") || !info.has_attribute("filesystem::size") {
-        return None;
-    }
-    let total = info.attribute_uint64("filesystem::size");
-    if total == 0 {
-        return None;
-    }
-    let free = info.attribute_uint64("filesystem::free").min(total);
-    Some(DiskUsage {
-        total,
-        used: total.saturating_sub(free),
-        free,
-        available: free,
     })
 }
 
@@ -3014,7 +2988,7 @@ mod tests {
     }
 
     /// Live check against the running host UDisks2 service. Not part of the
-    /// default suite because headless CI or Windows may not have UDisks2.
+    /// default suite because headless CI may not have UDisks2.
     #[test]
     #[ignore = "requires a live UDisks2 system bus"]
     fn live_udisks_snapshot_parses_on_system_bus() {

@@ -375,10 +375,26 @@ fn en(key: &str) -> &'static str {
         "ejected_toast" => "Device ejected",
         // network connections
         "network" => "Network",
+        "local_network" => "Local Network",
+        "local_network_subtitle" => "Computers and shared folders on your local network",
+        "discovered_services" => "Discovered on your network",
+        "saved_connections" => "Saved connections",
+        "no_saved_connections" => "No saved servers yet. Use Connect to Server to add one.",
+        "scanning_network" => "Scanning…",
+        "scanning_network_title" => "Scanning local network…",
+        "scanning_network_body" => "Looking for shared computers that advertise SMB, SFTP, FTP or WebDAV on your LAN.",
+        "no_lan_services" => "No shared services found",
+        "no_lan_services_title" => "No shared computers found",
+        "no_lan_services_body" => "Make sure the other devices are on the same network and advertise SMB, SFTP, FTP or WebDAV with Avahi (mDNS). You can still connect directly with Connect to Server.",
+        "lan_unavailable" => "Discovery unavailable",
+        "lan_unavailable_title" => "Local network discovery is unavailable",
+        "lan_unavailable_body" => "Install Avahi (avahi-daemon and avahi-browse) to discover shared computers on your LAN. You can still connect directly with Connect to Server.",
+        "lan_scan_failed" => "Network scan failed",
+        "lan_scan_failed_title" => "Could not scan the local network",
         "connect_server" => "Connect to Server…",
         "connect_server_title" => "Connect to Server",
         "protocol" => "Protocol",
-        "proto_smb" => "SMB / Windows share",
+        "proto_smb" => "SMB / Samba share",
         "proto_sftp" => "SFTP (SSH)",
         "proto_ftp" => "FTP",
         "proto_dav" => "WebDAV (HTTP)",
@@ -772,10 +788,26 @@ fn fa(key: &str) -> &'static str {
         "ejected_toast" => "دستگاه خارج شد",
         // network connections
         "network" => "شبکه",
+        "local_network" => "شبکهٔ محلی",
+        "local_network_subtitle" => "رایانه‌ها و پوشه‌های اشتراکی در شبکهٔ محلی شما",
+        "discovered_services" => "کشف‌شده در شبکهٔ شما",
+        "saved_connections" => "اتصال‌های ذخیره‌شده",
+        "no_saved_connections" => "هنوز سروری ذخیره نشده است. برای افزودن، از «اتصال به سرور…» استفاده کنید.",
+        "scanning_network" => "در حال بررسی…",
+        "scanning_network_title" => "در حال بررسی شبکهٔ محلی…",
+        "scanning_network_body" => "در جستجوی رایانه‌های اشتراکی هستیم که SMB، SFTP، FTP یا WebDAV را در شبکهٔ محلی اعلام می‌کنند.",
+        "no_lan_services" => "سرویس اشتراکی یافت نشد",
+        "no_lan_services_title" => "رایانهٔ اشتراکی یافت نشد",
+        "no_lan_services_body" => "مطمئن شوید دستگاه‌های دیگر در همان شبکه هستند و SMB، SFTP، FTP یا WebDAV را با Avahi (mDNS) اعلام می‌کنند. همچنان می‌توانید با «اتصال به سرور…» مستقیم وصل شوید.",
+        "lan_unavailable" => "کشف شبکه در دسترس نیست",
+        "lan_unavailable_title" => "کشف شبکهٔ محلی در دسترس نیست",
+        "lan_unavailable_body" => "برای کشف رایانه‌های اشتراکی در شبکهٔ محلی، Avahi (بسته‌های avahi-daemon و avahi-browse) را نصب کنید. همچنان می‌توانید با «اتصال به سرور…» مستقیم وصل شوید.",
+        "lan_scan_failed" => "بررسی شبکه ناموفق بود",
+        "lan_scan_failed_title" => "بررسی شبکهٔ محلی ممکن نشد",
         "connect_server" => "اتصال به سرور…",
         "connect_server_title" => "اتصال به سرور",
         "protocol" => "پروتکل",
-        "proto_smb" => "SMB / اشتراک ویندوز",
+        "proto_smb" => "SMB / اشتراک سامبا",
         "proto_sftp" => "SFTP (SSH)",
         "proto_ftp" => "FTP",
         "proto_dav" => "WebDAV (HTTP)",
@@ -925,6 +957,13 @@ pub fn devices_count(n: usize) -> String {
     match lang() {
         Lang::En => if n == 1 { "1 device".into() } else { format!("{n} devices") },
         Lang::Fa => format!("{n} دستگاه"),
+    }
+}
+
+pub fn lan_services_found(n: usize) -> String {
+    match lang() {
+        Lang::En => if n == 1 { "1 service found".into() } else { format!("{n} services found") },
+        Lang::Fa => format!("{n} سرویس یافت شد"),
     }
 }
 

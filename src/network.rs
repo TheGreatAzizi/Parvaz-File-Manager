@@ -512,7 +512,6 @@ pub fn save_connections(conns: &[NetworkConnection]) -> Result<(), String> {
     }
     let tmp = path.with_extension("conf.tmp");
     let data = serialize_connections(conns);
-    #[cfg(unix)]
     let write_result = {
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -527,8 +526,6 @@ pub fn save_connections(conns: &[NetworkConnection]) -> Result<(), String> {
                 file.write_all(data.as_bytes())
             })
     };
-    #[cfg(not(unix))]
-    let write_result = std::fs::write(&tmp, data);
     if let Err(e) = write_result {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
@@ -870,6 +867,349 @@ pub fn open_uri(app: &Rc<AppState>, raw: &str) {
             }
         },
     );
+}
+
+// ---------------------------------------------------------------------------
+// Local network discovery (Avahi / DNS-SD over mDNS)
+// ---------------------------------------------------------------------------
+
+/// A shared service discovered on the local network through Avahi.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanService {
+    /// One of the supported network schemes (`smb`, `sftp`, `ftp`, `dav`, `davs`).
+    pub scheme: String,
+    /// Service instance name advertised through DNS-SD (e.g. `NAS`).
+    pub name: String,
+    /// Resolved host name (usually ending in `.local`).
+    pub host: String,
+    /// Resolved IP address (IPv4 preferred when both families are advertised).
+    pub address: String,
+    /// Non-default port; 0 means the protocol's default port.
+    pub port: u16,
+}
+
+impl LanService {
+    pub fn protocol_label(&self) -> &'static str {
+        i18n::tr(proto_key(&self.scheme))
+    }
+
+    /// Friendly host label: advertised hostname, falling back to the address.
+    pub fn host_label(&self) -> String {
+        if !self.host.is_empty() {
+            self.host.clone()
+        } else {
+            self.address.clone()
+        }
+    }
+
+    pub fn icon_name(&self) -> &'static str {
+        if self.scheme == "smb" {
+            "folder-remote-symbolic"
+        } else {
+            "network-server-symbolic"
+        }
+    }
+
+    /// Connection used to mount this service. The numeric address is preferred
+    /// over the `.local` hostname so mounting does not depend on mDNS name
+    /// resolution in GVfs.
+    pub fn connection(&self) -> NetworkConnection {
+        let server = if !self.address.is_empty() {
+            self.address.clone()
+        } else {
+            self.host.clone()
+        };
+        NetworkConnection {
+            scheme: self.scheme.clone(),
+            server,
+            port: self.port,
+            path: String::new(),
+            username: String::new(),
+            domain: String::new(),
+        }
+        .normalized()
+    }
+
+    pub fn uri(&self) -> String {
+        self.connection().uri()
+    }
+
+    pub fn tooltip(&self) -> String {
+        let place =
+            if self.host.is_empty() || self.address.is_empty() || self.host == self.address {
+                self.host_label()
+            } else {
+                format!("{} · {}", self.host, self.address)
+            };
+        format!("{}\n{}\n{}", self.protocol_label(), place, self.uri())
+    }
+}
+
+/// State of the background LAN scan shown in the sidebar, overview and
+/// dedicated network page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LanState {
+    Scanning,
+    Ready(Vec<LanService>),
+    Unavailable,
+    Failed(String),
+}
+
+impl LanState {
+    pub fn is_scanning(&self) -> bool {
+        matches!(self, LanState::Scanning)
+    }
+
+    /// Short one-line summary for sidebar captions and status bars.
+    pub fn status_text(&self) -> String {
+        match self {
+            LanState::Scanning => i18n::tr("scanning_network").to_string(),
+            LanState::Ready(list) if list.is_empty() => i18n::tr("no_lan_services").to_string(),
+            LanState::Ready(list) => i18n::lan_services_found(list.len()),
+            LanState::Unavailable => i18n::tr("lan_unavailable").to_string(),
+            LanState::Failed(_) => i18n::tr("lan_scan_failed").to_string(),
+        }
+    }
+}
+
+/// Map a DNS-SD service type to the scheme used by Parvaz/GVfs.
+pub fn service_type_scheme(service_type: &str) -> Option<&'static str> {
+    let t = service_type.trim().trim_end_matches('.').to_ascii_lowercase();
+    match t.as_str() {
+        "_smb._tcp" | "_workstation._tcp" => Some("smb"),
+        "_sftp-ssh._tcp" => Some("sftp"),
+        "_ftp._tcp" => Some("ftp"),
+        "_webdav._tcp" => Some("dav"),
+        "_webdavs._tcp" => Some("davs"),
+        _ => None,
+    }
+}
+
+/// Split an `avahi-browse -p` line on unescaped semicolons. Avahi escapes `;`
+/// and `\` with a backslash and encodes some bytes as `\ddd`.
+fn split_avahi_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut cur = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let Some(&next) = chars.peek() else {
+                    cur.push('\\');
+                    break;
+                };
+                if next == ';' || next == '\\' {
+                    cur.push(next);
+                    chars.next();
+                } else if next.is_ascii_digit() {
+                    let mut digits = String::new();
+                    for _ in 0..3 {
+                        match chars.peek() {
+                            Some(&d) if d.is_ascii_digit() => {
+                                digits.push(d);
+                                chars.next();
+                            }
+                            _ => break,
+                        }
+                    }
+                    if digits.len() == 3 {
+                        if let Ok(byte) = digits.parse::<u8>() {
+                            cur.push(byte as char);
+                            continue;
+                        }
+                    }
+                    cur.push('\\');
+                    cur.push_str(&digits);
+                } else {
+                    cur.push('\\');
+                }
+            }
+            ';' => fields.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    fields.push(cur);
+    fields
+}
+
+/// Parse `avahi-browse -artp` parsable output into deduplicated services.
+///
+/// Only fully resolved (`=`) lines for supported service types are kept.
+/// Duplicate IPv4/IPv6 entries and services advertised both as `_smb._tcp`
+/// and `_workstation._tcp` collapse into one entry; IPv4 and the dedicated
+/// `_smb._tcp` record win when both are present. Default ports are omitted
+/// from the resulting connection (port 0) and only non-default advertised
+/// ports are preserved.
+pub fn parse_avahi_browse(text: &str) -> Vec<LanService> {
+    struct Candidate {
+        svc: LanService,
+        ipv4: bool,
+        workstation: bool,
+    }
+    let mut found: Vec<Candidate> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches(['\r', '\n']);
+        if !line.starts_with('=') {
+            continue;
+        }
+        let fields = split_avahi_fields(line);
+        if fields.len() < 9 {
+            continue;
+        }
+        let proto = fields[2].trim();
+        let is_ipv4 = proto.eq_ignore_ascii_case("IPv4");
+        let is_ipv6 = proto.eq_ignore_ascii_case("IPv6");
+        if !is_ipv4 && !is_ipv6 {
+            continue;
+        }
+        let service_type = fields[4].trim();
+        let Some(scheme) = service_type_scheme(service_type) else {
+            continue;
+        };
+        let is_workstation = service_type
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("_workstation._tcp");
+        let mut name = fields[3].trim().trim_end_matches('.').to_string();
+        let host = fields[6].trim().trim_end_matches('.').to_string();
+        let address = fields[7]
+            .trim()
+            .split('%')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        if address.is_empty() {
+            continue;
+        }
+        let address_ok = if is_ipv4 {
+            address.parse::<std::net::Ipv4Addr>().is_ok()
+        } else {
+            address.parse::<std::net::Ipv6Addr>().is_ok()
+        };
+        if !address_ok {
+            continue;
+        }
+        let advertised_port = fields[8].trim().parse::<u16>().unwrap_or(0);
+        if advertised_port == 0 {
+            continue;
+        }
+        if name.is_empty() {
+            name = if !host.is_empty() {
+                host.clone()
+            } else {
+                address.clone()
+            };
+        }
+        let default = default_port(scheme);
+        let port = if advertised_port == default || (is_workstation && advertised_port == 139) {
+            0
+        } else {
+            advertised_port
+        };
+        let svc = LanService {
+            scheme: scheme.to_string(),
+            name,
+            host,
+            address,
+            port,
+        };
+        let key = if !svc.host.is_empty() {
+            svc.host.to_ascii_lowercase()
+        } else {
+            svc.name.to_ascii_lowercase()
+        };
+        if let Some(existing) = found.iter_mut().find(|c| {
+            let existing_key = if !c.svc.host.is_empty() {
+                c.svc.host.to_ascii_lowercase()
+            } else {
+                c.svc.name.to_ascii_lowercase()
+            };
+            c.svc.scheme == svc.scheme && existing_key == key
+        }) {
+            let better = (is_ipv4 && !existing.ipv4)
+                || (is_ipv4 == existing.ipv4 && !is_workstation && existing.workstation);
+            if better {
+                existing.svc = svc;
+                existing.ipv4 = is_ipv4;
+                existing.workstation = is_workstation;
+            }
+        } else {
+            found.push(Candidate {
+                svc,
+                ipv4: is_ipv4,
+                workstation: is_workstation,
+            });
+        }
+    }
+    let mut services: Vec<LanService> = found.into_iter().map(|c| c.svc).collect();
+    services.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.scheme.cmp(&b.scheme))
+            .then_with(|| a.host.cmp(&b.host))
+    });
+    services
+}
+
+fn classify_avahi_result(
+    success: bool,
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> LanState {
+    let stderr = stderr.trim();
+    let lower = stderr.to_ascii_lowercase();
+    if !success {
+        if code == Some(127)
+            || lower.contains("no such file")
+            || lower.contains("daemon not running")
+            || lower.contains("failed to create client")
+            || lower.contains("connection refused")
+        {
+            return LanState::Unavailable;
+        }
+        let services = parse_avahi_browse(stdout);
+        if !services.is_empty() {
+            return LanState::Ready(services);
+        }
+        if code == Some(124) {
+            return LanState::Failed("avahi-browse timed out".to_string());
+        }
+        return LanState::Failed(if stderr.is_empty() {
+            format!("avahi-browse exited with status {}", code.unwrap_or(-1))
+        } else {
+            stderr.to_string()
+        });
+    }
+    LanState::Ready(parse_avahi_browse(stdout))
+}
+
+/// Run `avahi-browse -artp` (bounded by a 6 second timeout) and parse the
+/// result. Blocks the calling thread; call from a worker thread.
+pub fn scan_lan() -> LanState {
+    use std::process::Command;
+    let output = match Command::new("timeout")
+        .args(["--kill-after=1s", "6s", "avahi-browse", "-artp"])
+        .output()
+    {
+        Ok(out) => out,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match Command::new("avahi-browse").args(["-artp"]).output() {
+                Ok(out) => out,
+                Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => {
+                    return LanState::Unavailable;
+                }
+                Err(e2) => return LanState::Failed(e2.to_string()),
+            }
+        }
+        Err(e) => return LanState::Failed(e.to_string()),
+    };
+    classify_avahi_result(
+        output.status.success(),
+        output.status.code(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1378,5 +1718,124 @@ mod tests {
         assert_eq!(normalized.server, "::1");
         assert_eq!(normalized.validate(), Ok(()));
         assert_eq!(normalized.uri(), "sftp://[::1]/");
+    }
+
+    #[test]
+    fn lan_service_type_mapping_covers_supported_protocols() {
+        assert_eq!(service_type_scheme("_smb._tcp"), Some("smb"));
+        assert_eq!(service_type_scheme("_WORKSTATION._TCP."), Some("smb"));
+        assert_eq!(service_type_scheme("_sftp-ssh._tcp"), Some("sftp"));
+        assert_eq!(service_type_scheme("_ftp._tcp"), Some("ftp"));
+        assert_eq!(service_type_scheme("_webdav._tcp"), Some("dav"));
+        assert_eq!(service_type_scheme("_webdavs._tcp"), Some("davs"));
+        assert_eq!(service_type_scheme("_http._tcp"), None);
+        assert_eq!(service_type_scheme("_ipp._tcp"), None);
+        assert_eq!(service_type_scheme("_afpovertcp._tcp"), None);
+    }
+
+    #[test]
+    fn parses_avahi_browse_and_prefers_ipv4() {
+        let output = "\
++;eth0;IPv4;NAS;_smb._tcp;local;nas.local;192.168.1.10;445;
+=;eth0;IPv6;NAS;_smb._tcp;local;nas.local;fd00::10;445;\"\"
+=;eth0;IPv4;Studio;_workstation._tcp;local;studio.local;192.168.1.20;139;\"\"
+=;eth0;IPv4;Backup;_sftp-ssh._tcp;local;backup.local;192.168.1.30;2222;\"u=ali\"
+=;eth0;IPv4;NAS;_smb._tcp;local;nas.local;192.168.1.10;445;\"\"
+=;eth0;IPv4;Printer;_ipp._tcp;local;printer.local;192.168.1.40;631;\"\"
+";
+        let services = parse_avahi_browse(output);
+        assert_eq!(services.len(), 3);
+        assert_eq!(services[0].name, "Backup");
+        assert_eq!(services[0].scheme, "sftp");
+        assert_eq!(services[0].host, "backup.local");
+        assert_eq!(services[0].address, "192.168.1.30");
+        assert_eq!(services[0].port, 2222);
+        assert_eq!(services[0].uri(), "sftp://192.168.1.30:2222/");
+
+        assert_eq!(services[1].name, "NAS");
+        assert_eq!(services[1].scheme, "smb");
+        assert_eq!(services[1].address, "192.168.1.10", "IPv4 must win over IPv6");
+        assert_eq!(services[1].port, 0, "default SMB port is omitted");
+        assert_eq!(services[1].uri(), "smb://192.168.1.10/");
+
+        assert_eq!(services[2].name, "Studio");
+        assert_eq!(services[2].scheme, "smb");
+        assert_eq!(services[2].port, 0, "workstation port 139 maps to default SMB");
+    }
+
+    #[test]
+    fn dedupes_ipv6_after_ipv4_and_smb_workstation_duplicates() {
+        let output = "\
+=;eth0;IPv4;NAS;_smb._tcp;local;nas.local;192.168.1.10;445;
+=;eth0;IPv6;NAS;_smb._tcp;local;nas.local;fd00::10;445;
+=;eth0;IPv4;NAS;_workstation._tcp;local;nas.local;192.168.1.10;445;
+=;eth0;IPv6;Studio;_smb._tcp;local;studio.local;fd00::20;445;
+=;eth0;IPv4;Studio;_smb._tcp;local;studio.local;192.168.1.20;8445;
+";
+        let services = parse_avahi_browse(output);
+        assert_eq!(services.len(), 2);
+        let nas = services.iter().find(|s| s.name == "NAS").unwrap();
+        assert_eq!(nas.address, "192.168.1.10");
+        assert_eq!(nas.port, 0);
+        let studio = services.iter().find(|s| s.name == "Studio").unwrap();
+        assert_eq!(studio.address, "192.168.1.20");
+        assert_eq!(studio.port, 8445);
+    }
+
+    #[test]
+    fn parses_escaped_fields_and_ipv6_literals() {
+        let output = "\
+=;eth0;IPv4;My\\;NAS;_smb._tcp;local;my-nas.local;192.168.1.50;445;
+=;eth0;IPv6;IPv6 Box;_sftp-ssh._tcp;local;box.local;fe80::1%eth0;22;
+=;eth0;IPv4;Bad;_smb._tcp;local;bad.local;not-an-ip;445;
+=;eth0;IPv4;NoPort;_smb._tcp;local;noport.local;192.168.1.60;0;
+-;eth0;IPv4;Gone;_smb._tcp;local;gone.local;192.168.1.70;445;
+";
+        let services = parse_avahi_browse(output);
+        assert_eq!(services.len(), 2);
+        let escaped = services.iter().find(|s| s.name == "My;NAS").unwrap();
+        assert_eq!(escaped.address, "192.168.1.50");
+        let box6 = services
+            .iter()
+            .find(|s| s.name == "IPv6 Box")
+            .unwrap();
+        assert_eq!(box6.address, "fe80::1");
+        assert_eq!(box6.port, 0);
+        assert_eq!(box6.connection().uri(), "sftp://[fe80::1]/");
+    }
+
+    #[test]
+    fn classifies_avahi_results_and_failures() {
+        assert_eq!(
+            classify_avahi_result(
+                false,
+                Some(127),
+                "",
+                "timeout: failed to run command 'avahi-browse': No such file or directory"
+            ),
+            LanState::Unavailable
+        );
+        assert_eq!(
+            classify_avahi_result(false, Some(1), "", "Failed to create client object: Daemon not running"),
+            LanState::Unavailable
+        );
+        assert_eq!(
+            classify_avahi_result(false, Some(1), "", "avahi exploded"),
+            LanState::Failed("avahi exploded".into())
+        );
+        assert!(matches!(
+            classify_avahi_result(true, Some(0), "", ""),
+            LanState::Ready(list) if list.is_empty()
+        ));
+        let state = classify_avahi_result(
+            true,
+            Some(0),
+            "=;eth0;IPv4;NAS;_smb._tcp;local;nas.local;192.168.1.10;445;\n",
+            "",
+        );
+        match state {
+            LanState::Ready(list) => assert_eq!(list.len(), 1),
+            other => panic!("expected ready state, got {other:?}"),
+        }
     }
 }

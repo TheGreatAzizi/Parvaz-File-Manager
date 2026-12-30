@@ -90,25 +90,18 @@ fn escape_cache_path(path: &Path) -> String {
         }
         return out;
     }
-    // Non-UTF-8 Unix path: encode raw bytes so the cache line survives.
+    // Non-UTF-8 path: encode raw bytes so the cache line survives.
+    use std::os::unix::ffi::OsStrExt;
     let mut out = String::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        for &b in path.as_os_str().as_bytes() {
-            match b {
-                b'\\' => out.push_str("\\\\"),
-                b'\t' => out.push_str("\\t"),
-                b'\n' => out.push_str("\\n"),
-                b'\r' => out.push_str("\\r"),
-                0x20..=0x7e => out.push(b as char),
-                _ => out.push_str(&format!("\\x{b:02x}")),
-            }
+    for &b in path.as_os_str().as_bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02x}")),
         }
-    }
-    #[cfg(not(unix))]
-    {
-        out = escape_cache_path(Path::new(&path.to_string_lossy().into_owned()));
     }
     out
 }
@@ -163,15 +156,8 @@ fn unescape_cache_path(s: &str) -> PathBuf {
             }
         }
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        PathBuf::from(std::ffi::OsString::from_vec(out))
-    }
-    #[cfg(not(unix))]
-    {
-        PathBuf::from(String::from_utf8_lossy(&out).into_owned())
-    }
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
 fn parse_cache_line(line: &str, escaped: bool) -> Option<Entry> {
@@ -353,7 +339,6 @@ mod tests {
         assert_eq!(entry.path, PathBuf::from("/tmp/x\ny"));
     }
 
-    #[cfg(unix)]
     #[test]
     fn cache_escapes_non_utf8_path() {
         use std::os::unix::ffi::OsStringExt;

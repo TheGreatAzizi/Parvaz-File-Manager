@@ -6,7 +6,7 @@ use crate::app::AppState;
 use crate::devices::{self, Device};
 use crate::i18n;
 use crate::model::{self, Location};
-use crate::network::{self, NetworkConnection};
+use crate::network::{self, LanState, NetworkConnection};
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
@@ -63,6 +63,7 @@ impl Overview {
         let Some(app) = self.app.upgrade() else { return };
         let devices = app.sidebar.device_list();
         let connections = app.sidebar.connections();
+        let lan = app.sidebar.lan_state();
         self.device_count.set(devices.len());
 
         while let Some(child) = self.content.first_child() {
@@ -93,11 +94,61 @@ impl Overview {
         }
 
         self.content
-            .append(&self.network_section(&devices, &connections));
+            .append(&self.network_section(&devices, &connections, &lan));
+        if let LanState::Ready(services) = &lan {
+            if !services.is_empty() {
+                self.content.append(&self.lan_section(services));
+            }
+        }
     }
 
-    fn network_section(&self, devices: &[Device], connections: &[NetworkConnection]) -> gtk::Widget {
+    fn lan_section(&self, services: &[network::LanService]) -> gtk::Widget {
         let flow = overview_flow(3);
+        for svc in services {
+            let detail = format!("{} · {}", svc.protocol_label(), svc.host_label());
+            let card = overview_action_card(
+                svc.icon_name(),
+                &svc.name,
+                &detail,
+                &svc.tooltip(),
+            );
+            {
+                let weak = self.app.clone();
+                let conn = svc.connection();
+                card.connect_clicked(move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        network::activate_connection(&app, &conn);
+                    }
+                });
+            }
+            flow.insert(&card, -1);
+        }
+        section(i18n::tr("discovered_services"), &flow)
+    }
+
+    fn network_section(
+        &self,
+        devices: &[Device],
+        connections: &[NetworkConnection],
+        lan: &LanState,
+    ) -> gtk::Widget {
+        let flow = overview_flow(3);
+        let local = overview_action_card(
+            "network-workgroup-symbolic",
+            i18n::tr("local_network"),
+            &lan.status_text(),
+            i18n::tr("local_network_subtitle"),
+        );
+        {
+            let weak = self.app.clone();
+            local.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.navigate_active(Location::Network);
+                }
+            });
+        }
+        flow.insert(&local, -1);
+
         let connect = overview_action_card(
             "network-server-symbolic",
             i18n::tr("connect_server"),
@@ -383,7 +434,7 @@ impl Overview {
     }
 }
 
-fn overview_action_card(icon_name: &str, title_text: &str, detail_text: &str, tooltip: &str) -> gtk::Button {
+pub(crate) fn overview_action_card(icon_name: &str, title_text: &str, detail_text: &str, tooltip: &str) -> gtk::Button {
     let card = gtk::Button::new();
     card.add_css_class("parvaz-overview-card");
     card.set_size_request(250, -1);
@@ -419,7 +470,7 @@ fn overview_action_card(icon_name: &str, title_text: &str, detail_text: &str, to
     card
 }
 
-fn overview_flow(max_per_line: u32) -> gtk::FlowBox {
+pub(crate) fn overview_flow(max_per_line: u32) -> gtk::FlowBox {
     let flow = gtk::FlowBox::new();
     flow.set_selection_mode(gtk::SelectionMode::None);
     flow.set_homogeneous(true);
@@ -434,7 +485,7 @@ fn overview_flow(max_per_line: u32) -> gtk::FlowBox {
     flow
 }
 
-fn section(title_text: &str, body: &impl IsA<gtk::Widget>) -> gtk::Widget {
+pub(crate) fn section(title_text: &str, body: &impl IsA<gtk::Widget>) -> gtk::Widget {
     let container = gtk::Box::new(gtk::Orientation::Vertical, 10);
     container.add_css_class("parvaz-overview-section");
     let title = gtk::Label::new(Some(title_text));

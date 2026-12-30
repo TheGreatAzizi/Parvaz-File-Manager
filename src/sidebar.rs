@@ -9,7 +9,7 @@ use crate::app::AppState;
 use crate::devices::{self, Device, UDisksSnapshot};
 use crate::i18n;
 use crate::model::{self, Location};
-use crate::network::{self, NetworkConnection};
+use crate::network::{self, LanService, LanState, NetworkConnection};
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
@@ -26,7 +26,9 @@ enum Target {
     Trash,
     Computer,
     Device(Device),
+    Network,
     Connection(NetworkConnection),
+    LanService(LanService),
     ConnectServer,
 }
 
@@ -55,6 +57,9 @@ pub struct Sidebar {
     bookmarks: RefCell<Vec<PathBuf>>,
     snapshot: RefCell<UDisksSnapshot>,
     connections: RefCell<Vec<NetworkConnection>>,
+    /// Last completed (or in-progress) Avahi/DNS-SD discovery state.
+    lan_state: RefCell<LanState>,
+    lan_fetching: Cell<bool>,
     /// Last device list rendered, shared with the "This PC" overview so both
     /// views stay in sync without scanning sysfs/UDisks twice.
     device_list: RefCell<Vec<Device>>,
@@ -71,7 +76,7 @@ impl Sidebar {
     pub fn new(app: Weak<AppState>, bookmarks: Vec<PathBuf>) -> Rc<Self> {
         let widget = gtk::ScrolledWindow::new();
         widget.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        widget.set_width_request(192);
+        widget.set_width_request(220);
         widget.set_vexpand(true);
         widget.set_hexpand(false);
         widget.add_css_class("parvaz-sidebar");
@@ -111,6 +116,11 @@ impl Sidebar {
                             app.navigate_active(Location::Computer);
                         }
                     }
+                    Target::Network => {
+                        if let Some(app) = app_for_rows.upgrade() {
+                            app.navigate_active(Location::Network);
+                        }
+                    }
                     Target::Device(dev) => {
                         if let Some(app) = app_for_rows.upgrade() {
                             devices::activate_device(&app, &dev);
@@ -119,6 +129,11 @@ impl Sidebar {
                     Target::Connection(conn) => {
                         if let Some(app) = app_for_rows.upgrade() {
                             network::activate_connection(&app, &conn);
+                        }
+                    }
+                    Target::LanService(svc) => {
+                        if let Some(app) = app_for_rows.upgrade() {
+                            network::activate_connection(&app, &svc.connection());
                         }
                     }
                     Target::ConnectServer => {
@@ -175,6 +190,8 @@ impl Sidebar {
                 bookmarks: RefCell::new(bookmarks),
                 snapshot: RefCell::new(UDisksSnapshot::default()),
                 connections: RefCell::new(network::load_connections()),
+                lan_state: RefCell::new(LanState::Scanning),
+                lan_fetching: Cell::new(false),
                 device_list: RefCell::new(Vec::new()),
                 block_fetching: Cell::new(false),
                 block_loaded: Cell::new(false),
@@ -186,6 +203,7 @@ impl Sidebar {
             }
         });
         sidebar.rebuild();
+        sidebar.refresh_lan();
         sidebar
     }
 
@@ -256,6 +274,78 @@ impl Sidebar {
             Err(mpsc::TryRecvError::Disconnected) => {
                 if let Some(sb) = weak.upgrade() {
                     sb.block_fetching.set(false);
+                }
+                glib::ControlFlow::Break
+            }
+        });
+    }
+
+    /// Current LAN discovery state (cached, shared with overview/network page).
+    pub fn lan_state(&self) -> LanState {
+        self.lan_state.borrow().clone()
+    }
+
+    /// Rescan when opening the network page unless a non-empty result from a
+    /// recent scan is already available (the page also has a Refresh button).
+    pub fn ensure_lan_scanned(self: &Rc<Self>) {
+        if self.lan_fetching.get() {
+            return;
+        }
+        if let LanState::Ready(list) = &*self.lan_state.borrow() {
+            if !list.is_empty() {
+                return;
+            }
+        }
+        self.refresh_lan();
+    }
+
+    /// Scan the local network for advertised SMB/SFTP/FTP/WebDAV services in
+    /// the background. Coalesces repeated refresh requests while one is active.
+    pub fn refresh_lan(self: &Rc<Self>) {
+        if self.lan_fetching.replace(true) {
+            return;
+        }
+        *self.lan_state.borrow_mut() = LanState::Scanning;
+        self.render();
+        let weak = Rc::downgrade(self);
+        let (tx, rx) = mpsc::channel::<LanState>();
+        std::thread::spawn(move || {
+            let _ = tx.send(network::scan_lan());
+        });
+        let started = std::time::Instant::now();
+        glib::timeout_add_local(Duration::from_millis(30), move || match rx.try_recv() {
+            Ok(state) => {
+                if let Some(sb) = weak.upgrade() {
+                    sb.lan_fetching.set(false);
+                    *sb.lan_state.borrow_mut() = state;
+                    sb.render();
+                }
+                glib::ControlFlow::Break
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                // scan_lan() bounds avahi-browse itself; this is a final guard
+                // against a stuck worker thread.
+                if started.elapsed() > Duration::from_secs(10) {
+                    if let Some(sb) = weak.upgrade() {
+                        sb.lan_fetching.set(false);
+                        *sb.lan_state.borrow_mut() =
+                            LanState::Failed("network scan timed out".to_string());
+                        sb.render();
+                    }
+                    return glib::ControlFlow::Break;
+                }
+                if weak.upgrade().is_some() {
+                    glib::ControlFlow::Continue
+                } else {
+                    glib::ControlFlow::Break
+                }
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                if let Some(sb) = weak.upgrade() {
+                    sb.lan_fetching.set(false);
+                    *sb.lan_state.borrow_mut() =
+                        LanState::Failed("network scan worker stopped".to_string());
+                    sb.render();
                 }
                 glib::ControlFlow::Break
             }
@@ -387,9 +477,19 @@ impl Sidebar {
             }
         }
 
-        // Network connections: one-shot connect action plus saved servers.
+        // Network: local discovery page, one-shot connect action, saved
+        // servers and services found on the LAN.
+        let lan = self.lan_state.borrow().clone();
         entries.push(Entry::Separator);
         entries.push(Entry::Heading(i18n::tr("network").to_string()));
+        entries.push(Entry::Item(ItemInfo {
+            label: i18n::tr("local_network").to_string(),
+            icon: gio::ThemedIcon::new("network-workgroup-symbolic").upcast(),
+            target: Target::Network,
+            tooltip: i18n::tr("local_network_subtitle").to_string(),
+            subtitle: Some(lan.status_text()),
+            fraction: None,
+        }));
         entries.push(Entry::Item(ItemInfo {
             label: i18n::tr("connect_server").to_string(),
             icon: gio::ThemedIcon::new("network-server-symbolic").upcast(),
@@ -423,6 +523,31 @@ impl Sidebar {
                 fraction: None,
             }));
         }
+        if let LanState::Ready(services) = &lan {
+            for svc in services {
+                let connected = network::connected_path(&svc.connection(), &devs).is_some();
+                let subtitle = if connected {
+                    format!(
+                        "{} · {}",
+                        svc.protocol_label(),
+                        i18n::tr("connected_short")
+                    )
+                } else {
+                    format!("{} · {}", svc.protocol_label(), svc.host_label())
+                };
+                let mut tooltip = svc.tooltip();
+                tooltip.push('\n');
+                tooltip.push_str(&subtitle);
+                entries.push(Entry::Item(ItemInfo {
+                    label: svc.name.clone(),
+                    icon: gio::ThemedIcon::new(svc.icon_name()).upcast(),
+                    target: Target::LanService(svc.clone()),
+                    tooltip,
+                    subtitle: Some(subtitle),
+                    fraction: None,
+                }));
+            }
+        }
 
         // Rebuild the ListBox.
         while let Some(child) = self.list.first_child() {
@@ -443,8 +568,8 @@ impl Sidebar {
                     label.add_css_class("dim-label");
                     label.set_margin_top(12);
                     label.set_margin_bottom(4);
-                    label.set_margin_start(12);
-                    label.set_margin_end(12);
+                    label.set_margin_start(10);
+                    label.set_margin_end(10);
                     row.set_child(Some(&label));
                     targets.push(None);
                 }
@@ -466,10 +591,10 @@ impl Sidebar {
                     row.set_activatable(true);
                     row.set_selectable(true);
                     let bx = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-                    bx.set_margin_top(4);
-                    bx.set_margin_bottom(4);
-                    bx.set_margin_start(8);
-                    bx.set_margin_end(8);
+                    bx.set_margin_top(5);
+                    bx.set_margin_bottom(5);
+                    bx.set_margin_start(9);
+                    bx.set_margin_end(9);
                     let image = gtk::Image::from_gicon(&info.icon);
                     image.set_pixel_size(16);
                     image.set_valign(gtk::Align::Center);
@@ -532,6 +657,12 @@ impl Sidebar {
                         });
                         row.add_controller(gesture);
                     }
+                    if matches!(info.target, Target::Network) {
+                        row.add_css_class("parvaz-sidebar-network");
+                    }
+                    if matches!(info.target, Target::LanService(_)) {
+                        row.add_css_class("parvaz-sidebar-lan-service");
+                    }
                     targets.push(Some(info.target.clone()));
                 }
             }
@@ -566,8 +697,12 @@ impl Sidebar {
                             .map(|p| loc == &p)
                             .unwrap_or(false)
                 }
+                (Some(Target::LanService(svc)), Location::Local(loc)) => {
+                    network::location_in_connection(&svc.connection(), loc)
+                }
                 (Some(Target::Trash), Location::Trash) => true,
                 (Some(Target::Computer), Location::Computer) => true,
+                (Some(Target::Network), Location::Network) => true,
                 _ => false,
             };
             if matches {

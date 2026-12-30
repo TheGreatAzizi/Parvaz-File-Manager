@@ -82,33 +82,15 @@ fn exists_no_follow(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
-/// Preserve Unix permission bits when copying. Windows has no mode bits.
+/// Preserve Unix permission bits when copying.
 fn copy_mode(meta: &fs::Metadata, dst: &Path) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = meta.permissions().mode();
-        let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (meta, dst);
-    }
+    use std::os::unix::fs::PermissionsExt;
+    let mode = meta.permissions().mode();
+    let _ = fs::set_permissions(dst, fs::Permissions::from_mode(mode));
 }
 
 fn symlink_any(target: &Path, dst: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, dst)
-    }
-    #[cfg(not(unix))]
-    {
-        if target.is_dir() {
-            std::os::windows::fs::symlink_dir(target, dst)
-        } else {
-            std::os::windows::fs::symlink_file(target, dst)
-        }
-    }
+    std::os::unix::fs::symlink(target, dst)
 }
 
 /// Remove a file, symlink or whole directory tree.
@@ -859,7 +841,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn moving_symlink_into_target_directory_works() {
         let dir = tmp("symlink");
@@ -875,7 +856,6 @@ mod tests {
         assert!(fs::symlink_metadata(&dst).unwrap().file_type().is_symlink());
         let _ = fs::remove_dir_all(&dir);
     }
-    #[cfg(unix)]
     #[test]
     fn copy_refuses_folder_into_itself_through_symlink() {
         let dir = tmp("copy-self");

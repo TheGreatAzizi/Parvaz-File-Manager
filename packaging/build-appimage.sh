@@ -34,7 +34,19 @@ fetch https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/li
 fetch https://github.com/linuxdeploy/linuxdeploy-plugin-gtk/raw/master/linuxdeploy-plugin-gtk.sh linuxdeploy-plugin-gtk.sh
 fetch https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage appimagetool
 
-cargo build --release --locked
+# Newer GTK 4 releases no longer install a gtk-4.0 modules directory, but the
+# plugin unconditionally tries to copy it. Make that copy conditional so the
+# AppImage can be built on newer distributions too.
+sed -i 's|^        copy_lib_tree "$gtk4_libdir" "$APPDIR/"$|        if [ -d "$gtk4_libdir" ]; then copy_lib_tree "$gtk4_libdir" "$APPDIR/"; fi|' \
+    "$tools/linuxdeploy-plugin-gtk.sh"
+
+if [[ "${PARVAZ_SKIP_BUILD:-0}" != "1" ]]; then
+    cargo build --release --locked
+fi
+if [[ ! -x target/release/parvaz ]]; then
+    echo "error: target/release/parvaz not found; build it first or unset PARVAZ_SKIP_BUILD" >&2
+    exit 1
+fi
 
 appdir="$PWD/target/AppDir"
 rm -rf "$appdir"

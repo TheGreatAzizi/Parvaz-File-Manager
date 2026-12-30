@@ -17,18 +17,17 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: Test, build and package
+  meta:
+    name: Determine version and tag
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
-      package: ${{ steps.package.outputs.package }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Determine version and tag
+      - name: Read Cargo.toml version
         id: meta
         shell: bash
         run: |
@@ -51,6 +50,14 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Building Parvaz $version (tag $tag)"
 
+  arch:
+    name: Arch Linux tarball
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Test and build on Arch Linux
         shell: bash
         run: |
@@ -63,7 +70,7 @@ jobs:
             bash -euo pipefail -c '
               pacman -Sy --noconfirm archlinux-keyring
               pacman -Syu --noconfirm --needed \
-                rust gtk4 libadwaita pkgconf glib2 desktop-file-utils
+                rust gtk4 libadwaita fontconfig pkgconf glib2 desktop-file-utils
               rustc --version
               cargo --version
               desktop-file-validate data/ir.parvaz.Parvaz.desktop
@@ -71,43 +78,142 @@ jobs:
               cargo build --release --locked
             '
 
-      - name: Package release tarball
-        id: package
+      - name: Package Arch tarball
         shell: bash
         run: |
           set -euo pipefail
-          version="${{ steps.meta.outputs.version }}"
+          version="${{ needs.meta.outputs.version }}"
           name="parvaz-${version}-x86_64-linux"
           pkg="dist/${name}"
           rm -rf dist
           mkdir -p "$pkg/bin" "$pkg/share/applications" \
-            "$pkg/share/icons/hicolor/scalable/apps" "$pkg/share/doc/parvaz"
+            "$pkg/share/icons/hicolor/scalable/apps" \
+            "$pkg/share/doc/parvaz" "$pkg/share/licenses/parvaz"
           install -m 755 target/release/parvaz "$pkg/bin/parvaz"
           install -m 644 data/ir.parvaz.Parvaz.desktop "$pkg/share/applications/"
           install -m 644 data/parvaz.svg "$pkg/share/icons/hicolor/scalable/apps/"
-          install -m 644 LICENSE README.md "$pkg/share/doc/parvaz/"
+          install -m 644 LICENSE README.md README.fa.md "$pkg/share/doc/parvaz/"
+          install -m 644 data/fonts/Vazirmatn-OFL.txt data/fonts/Inter-OFL.txt \
+            "$pkg/share/licenses/parvaz/"
           (cd dist && tar --owner=0 --group=0 -czf "${name}.tar.gz" "$name")
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
-          echo "package=${name}.tar.gz" >> "$GITHUB_OUTPUT"
           ls -lh dist
 
-      - name: Upload release assets
+      - name: Upload Arch tarball
         uses: actions/upload-artifact@v7
         with:
-          name: parvaz-release-${{ steps.meta.outputs.version }}
+          name: parvaz-arch-tarball
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  ubuntu:
+    name: Debian/Ubuntu package and AppImage
+    needs: meta
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libgtk-4-dev libadwaita-1-dev \
+            libfontconfig1-dev libglib2.0-bin libgdk-pixbuf-2.0-bin \
+            desktop-file-utils file squashfs-tools
+
+      - name: Test and build on Ubuntu 24.04
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo --version
+          desktop-file-validate data/ir.parvaz.Parvaz.desktop
+          cargo test --locked
+          cargo build --release --locked
+
+      - name: Build Debian/Ubuntu package
+        shell: bash
+        run: |
+          set -euo pipefail
+          PARVAZ_SKIP_BUILD=1 packaging/build-deb.sh
+
+      - name: Build AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          PARVAZ_SKIP_BUILD=1 packaging/build-appimage.sh
+
+      - name: Upload Debian package and AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: parvaz-deb-appimage
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  fedora:
+    name: Fedora RPM package
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Test and build on current Fedora
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD:/src" \
+            -w /src \
+            -e CARGO_TERM_COLOR=always \
+            fedora:latest \
+            bash -euo pipefail -c '
+              dnf install -y --setopt=install_weak_deps=False \
+                rust cargo gcc pkgconf-pkg-config gtk4-devel libadwaita-devel \
+                fontconfig-devel desktop-file-utils rpm-build tar gzip \
+                findutils coreutils
+              rustc --version
+              cargo --version
+              desktop-file-validate data/ir.parvaz.Parvaz.desktop
+              cargo test --locked
+              cargo build --release --locked
+              PARVAZ_SKIP_BUILD=1 packaging/build-rpm.sh
+            '
+
+      - name: Upload Fedora RPM
+        uses: actions/upload-artifact@v7
+        with:
+          name: parvaz-fedora-rpm
           path: dist/*
           if-no-files-found: error
           retention-days: 14
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [meta, arch, ubuntu, fedora]
     runs-on: ubuntu-latest
     steps:
-      - name: Download release assets
+      - name: Download Arch tarball
         uses: actions/download-artifact@v8
         with:
-          name: parvaz-release-${{ needs.build.outputs.version }}
+          name: parvaz-arch-tarball
+          path: dist
+
+      - name: Download Debian package and AppImage
+        uses: actions/download-artifact@v8
+        with:
+          name: parvaz-deb-appimage
+          path: dist
+
+      - name: Download Fedora RPM
+        uses: actions/download-artifact@v8
+        with:
+          name: parvaz-fedora-rpm
           path: dist
 
       - name: Create or update GitHub Release
@@ -115,44 +221,86 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ needs.build.outputs.tag }}
-          VERSION: ${{ needs.build.outputs.version }}
-          PACKAGE: ${{ needs.build.outputs.package }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
         run: |
           set -euo pipefail
           ls -lh dist
           cat > notes.md <<'EOF'
           ## Parvaz @VERSION@
 
-          A fast, modern GTK4/libadwaita file manager for Wayland/Hyprland — free software under **GPL-3.0-or-later**.
+          A fast, modern GTK4/libadwaita file manager for Linux desktops such as Wayland/Hyprland — free software under **GPL-3.0-or-later**.
+
+          ### Downloads
+
+          - `parvaz-@VERSION@-x86_64-linux.tar.gz` — Arch Linux / Parch tarball (extract to `~/.local`)
+          - `parvaz_@VERSION@_amd64.deb` — Debian 13 / Ubuntu 24.04+ (needs glibc 2.39+, GTK 4.14+, libadwaita 1.5+)
+          - `parvaz-@VERSION@-1.x86_64.rpm` — current Fedora (built against that release’s GTK 4 / libadwaita)
+          - `Parvaz-@VERSION@-x86_64.AppImage` — portable build for recent distributions (needs glibc 2.39+)
+          - matching `.sha256` files — SHA-256 checksums
 
           ### Install on Arch / Parch Linux
 
           ```bash
           sudo pacman -S --needed gtk4 libadwaita
-          tar -xzf @PACKAGE@ -C ~/.local --strip-components=1
+          sha256sum -c parvaz-@VERSION@-x86_64-linux.tar.gz.sha256
+          tar -xzf parvaz-@VERSION@-x86_64-linux.tar.gz -C ~/.local --strip-components=1
           ```
 
-          Make sure `~/.local/bin` is in your `PATH`, then launch **Parvaz** from your application launcher or run `parvaz`.
-          For USB drives, LUKS volumes, network shares and phones, also install `udisks2`, `gvfs`, `gvfs-smb`, `gvfs-mtp`, `gvfs-gphoto2` and `libmtp`.
+          ### Install on Debian / Ubuntu (24.04 or newer)
+
+          ```bash
+          sudo apt install ./parvaz_@VERSION@_amd64.deb
+          ```
+
+          ### Install on Fedora (current release)
+
+          ```bash
+          sudo dnf install ./parvaz-@VERSION@-1.x86_64.rpm
+          ```
+
+          ### Any recent distribution (AppImage)
+
+          ```bash
+          chmod +x Parvaz-@VERSION@-x86_64.AppImage
+          ./Parvaz-@VERSION@-x86_64.AppImage
+          ```
+
+          Make sure `~/.local/bin` is in your `PATH` after a tarball install, then launch **Parvaz** from your application launcher or run `parvaz`.
+          For USB drives, LUKS volumes, MTP/PTP phones and network shares, also install `udisks2`, `gvfs` with its SMB/phone backends, and `avahi-daemon` + `avahi-utils` for local-network discovery.
 
           ### نصب روی آرچ / پارچ لینوکس
 
           ```bash
           sudo pacman -S --needed gtk4 libadwaita
-          tar -xzf @PACKAGE@ -C ~/.local --strip-components=1
+          tar -xzf parvaz-@VERSION@-x86_64-linux.tar.gz -C ~/.local --strip-components=1
           ```
 
-          مطمئن شوید `~/.local/bin` در `PATH` شما قرار دارد، سپس **پرواز** را از فهرست برنامه‌ها اجرا کنید یا در پایانه `parvaz` را بزنید. برای فلش، حجم‌های LUKS، اشتراک‌های شبکه و گوشی در کناربرگ، بسته‌های `udisks2`، `gvfs`، `gvfs-smb`، `gvfs-mtp`، `gvfs-gphoto2` و `libmtp` را نیز نصب کنید.
+          مطمئن شوید `~/.local/bin` در `PATH` شما قرار دارد، سپس **پرواز** را از فهرست برنامه‌ها اجرا کنید یا در پایانه `parvaz` را بزنید.
 
-          ### Assets
+          ### نصب روی دبیان / اوبونتو (۲۴٫۰۴ یا جدیدتر)
 
-          - `@PACKAGE@` — x86_64 Linux binary, desktop entry, icon, license and README (built on Arch Linux)
-          - `@PACKAGE@.sha256` — SHA-256 checksum
+          ```bash
+          sudo apt install ./parvaz_@VERSION@_amd64.deb
+          ```
+
+          ### نصب روی فدورا (نسخهٔ جاری)
+
+          ```bash
+          sudo dnf install ./parvaz-@VERSION@-1.x86_64.rpm
+          ```
+
+          ### توزیع‌های جدید دیگر (AppImage)
+
+          ```bash
+          chmod +x Parvaz-@VERSION@-x86_64.AppImage
+          ./Parvaz-@VERSION@-x86_64.AppImage
+          ```
+
+          برای فلش، حجم‌های LUKS، گوشی‌های MTP/PTP و اشتراک‌های شبکه، بسته‌های `udisks2`، `gvfs` با پشتوانه‌های SMB و گوشی، و برای کشف شبکهٔ محلی `avahi-daemon` و `avahi-utils` را نیز نصب کنید.
           EOF
           sed -i \
             -e "s|@VERSION@|${VERSION}|g" \
-            -e "s|@PACKAGE@|${PACKAGE}|g" \
             notes.md
           if changelog="$(gh api "repos/${GH_REPO}/releases/generate-notes" \
               -f tag_name="${TAG}" -f target_commitish="${GITHUB_SHA}" --jq .body 2>/dev/null)"; then
@@ -160,9 +308,9 @@ jobs:
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "Parvaz $VERSION" --notes-file notes.md
-            gh release upload "$TAG" dist/*.tar.gz dist/*.sha256 --clobber
+            gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/*.tar.gz dist/*.sha256 \
+            gh release create "$TAG" dist/* \
               --target "$GITHUB_SHA" \
               --title "Parvaz $VERSION" \
               --notes-file notes.md

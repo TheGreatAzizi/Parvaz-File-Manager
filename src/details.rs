@@ -5,30 +5,14 @@
 
 use std::collections::HashMap;
 use std::fs;
-#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
-/// Unix mode bits. On Windows there are no mode bits, so synthesise a
-/// reasonable rwx string from the read-only flag and the file type.
+/// Unix mode bits for a file.
 pub fn mode_of(meta: &fs::Metadata) -> u32 {
-    #[cfg(unix)]
-    {
-        meta.permissions().mode()
-    }
-    #[cfg(not(unix))]
-    {
-        let ro = meta.permissions().readonly();
-        if meta.is_dir() {
-            if ro { 0o555 } else { 0o755 }
-        } else if ro {
-            0o444
-        } else {
-            0o644
-        }
-    }
+    meta.permissions().mode()
 }
 
 /// rwxr-xr-x style permission string, with the file type as first letter.
@@ -122,41 +106,11 @@ pub fn owner_of(path: &Path) -> String {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return "—".to_string();
     };
-    #[cfg(unix)]
-    {
-        format!("{}:{}", user_name(meta.uid()), group_name(meta.gid()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        "—".to_string()
-    }
+    format!("{}:{}", user_name(meta.uid()), group_name(meta.gid()))
 }
 
 /// SHA-256 of a file via sha256sum (coreutils). Returns the hex digest.
 pub fn sha256_of(path: &Path) -> Result<String, String> {
-    #[cfg(not(unix))]
-    {
-        // Windows has no sha256sum; certutil ships with Windows.
-        let out = Command::new("certutil")
-            .args(["-hashfile"])
-            .arg(path)
-            .arg("SHA256")
-            .output()
-            .map_err(|e| format!("certutil: {e}"))?;
-        if !out.status.success() {
-            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        return text
-            .lines()
-            .map(|l| l.trim().replace(' ', ""))
-            .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
-            .map(|l| l.to_lowercase())
-            .ok_or_else(|| "certutil: no digest in output".to_string());
-    }
-    #[cfg(unix)]
-    {
     let out = Command::new("sha256sum")
         .arg("--")
         .arg(path)
@@ -170,7 +124,6 @@ pub fn sha256_of(path: &Path) -> Result<String, String> {
         .next()
         .map(|s| s.to_string())
         .ok_or_else(|| "sha256sum: empty output".to_string())
-    }
 }
 
 /// Name for a new symbolic link to target inside dir, avoiding clashes.
@@ -193,18 +146,7 @@ pub fn link_name(dir: &Path, target: &Path, suffix: &str) -> PathBuf {
 }
 
 fn symlink_any(target: &Path, link: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link)
-    }
-    #[cfg(not(unix))]
-    {
-        if target.is_dir() {
-            std::os::windows::fs::symlink_dir(target, link)
-        } else {
-            std::os::windows::fs::symlink_file(target, link)
-        }
-    }
+    std::os::unix::fs::symlink(target, link)
 }
 
 /// Create symbolic links in dir for every target. Returns created links.

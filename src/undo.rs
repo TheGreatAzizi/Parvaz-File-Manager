@@ -184,15 +184,8 @@ fn percent_decode_bytes(input: &str) -> Vec<u8> {
 
 fn percent_decode_path(input: &str) -> PathBuf {
     let bytes = percent_decode_bytes(input);
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        PathBuf::from(std::ffi::OsString::from_vec(bytes))
-    }
-    #[cfg(not(unix))]
-    {
-        PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
-    }
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(bytes))
 }
 
 fn trash_dir() -> PathBuf {
@@ -204,7 +197,6 @@ struct TrashItem {
     info: PathBuf,
 }
 
-#[cfg(unix)]
 fn current_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     fs::metadata("/proc/self")
@@ -221,7 +213,6 @@ fn trash_roots(orig: &Path) -> Vec<PathBuf> {
     let home = trash_dir();
     let mut roots = vec![home.clone()];
     if let Some(parent) = orig.parent() {
-        #[cfg(unix)]
         if let Some(uid) = current_uid() {
             for anc in parent.ancestors() {
                 let direct = anc.join(format!(".Trash-{uid}"));
@@ -573,7 +564,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
     #[test]
     fn restore_finds_topdir_trash_entry() {
         let dir = tmp("topdir");

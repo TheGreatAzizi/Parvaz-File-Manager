@@ -16,6 +16,8 @@ pub enum Location {
     Trash,
     /// The "This PC" overview: drives, partitions, phones and network mounts.
     Computer,
+    /// Local network browsing: discovered LAN services and saved connections.
+    Network,
 }
 
 impl Location {
@@ -27,11 +29,21 @@ impl Location {
         matches!(self, Location::Computer)
     }
 
+    pub fn is_network(&self) -> bool {
+        matches!(self, Location::Network)
+    }
+
+    /// True for the card-based overview pages that have no directory listing.
+    pub fn is_overview_page(&self) -> bool {
+        matches!(self, Location::Computer | Location::Network)
+    }
+
     pub fn display_path(&self) -> String {
         match self {
             Location::Local(p) => display_path(p),
             Location::Trash => i18n::tr("trash").to_string(),
             Location::Computer => i18n::tr("computer").to_string(),
+            Location::Network => i18n::tr("local_network").to_string(),
         }
     }
 
@@ -44,6 +56,7 @@ impl Location {
                 .unwrap_or_else(|| "/".to_string()),
             Location::Trash => i18n::tr("trash").to_string(),
             Location::Computer => i18n::tr("computer").to_string(),
+            Location::Network => i18n::tr("local_network").to_string(),
         }
     }
 }

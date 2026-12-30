@@ -11,7 +11,7 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 [![Release workflow](https://github.com/TheGreatAzizi/Parvaz-File-Manager/actions/workflows/release.yml/badge.svg)](https://github.com/TheGreatAzizi/Parvaz-File-Manager/actions/workflows/release.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-8b5cf6?style=flat-square)](LICENSE)
 [![Rust 2021](https://img.shields.io/badge/Rust-2021-dea584?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![GTK 4.14+ · libadwaita 1.6+](https://img.shields.io/badge/GTK%204.14%2B%20%C2%B7%20libadwaita%201.6%2B-8b5cf6?style=flat-square)](https://gtk.org/)
+[![GTK 4.14+ · libadwaita 1.5+](https://img.shields.io/badge/GTK%204.14%2B%20%C2%B7%20libadwaita%201.5%2B-8b5cf6?style=flat-square)](https://gtk.org/)
 [![Wayland](https://img.shields.io/badge/Wayland-ready-ff9d7a?style=flat-square&logo=wayland&logoColor=white)](https://wayland.freedesktop.org/)
 
 <p><strong>English</strong> · <a href="README.fa.md">فارسی</a></p>
@@ -20,13 +20,17 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 
 ## Overview
 
-**Parvaz** (پرواز, “flight”) is a GTK 4 / libadwaita file manager for Wayland desktops such as Hyprland. It brings together tabs, type-to-search, indexed home-folder search, live previews, undo and redo, archives, an embedded terminal, conflict-aware file operations, device listing and a fully mirrored Persian right-to-left interface. Interface text uses the bundled **Vazirmatn** font — in a clean, calm window that takes its colours live from your Noctalia wallpaper palette.
+**Parvaz** (پرواز, “flight”) is a Linux GTK 4 / libadwaita file manager for Wayland desktops such as Hyprland. It brings together tabs, type-to-search, indexed home-folder search, live previews, undo and redo, archives, an embedded terminal, conflict-aware file operations, devices, LAN discovery, network connections and a fully mirrored Persian right-to-left interface. Interface text uses the bundled **Inter** (Latin) and **Vazirmatn** (Persian) fonts — in a clean, calm window with a polished sidebar that takes its colours live from your Noctalia wallpaper palette.
 
 ## Screenshots
 
 ![Parvaz main window — list view with live image preview, pinned folders, places and devices](docs/screenshots/main.png)
 
 <p align="center"><sub>List view with the live preview pane, pinned folders, places and devices.</sub></p>
+
+![Local Network page — discovered services, saved connections and empty state](docs/screenshots/network.png)
+
+<p align="center"><sub>Local Network: Avahi/DNS-SD discovery for SMB/Samba, SFTP, FTP and WebDAV, saved connections and empty/scanning/unavailable states.</sub></p>
 
 <p align="center">
   <img src="docs/screenshots/preferences.png" width="560" alt="Parvaz Preferences — Appearance page with live Noctalia palette and language options" />
@@ -66,10 +70,6 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 
 <p align="center"><sub>The locally built AppImage running on Debian 13.</sub></p>
 
-![Windows portable build under Wine](docs/screenshots/windows-zip-wine.png)
-
-<p align="center"><sub>The portable Windows zip running under Wine, with Windows drives in the sidebar. This is not a real Windows machine.</sub></p>
-
 
 ## Features
 
@@ -87,7 +87,7 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 
 - **List, icon and column views** — detailed list with sortable **Name**, **Size**, **Type** and **Modified** columns, an icon grid with small, medium or large icons (`Ctrl+1` / `Ctrl+2`) plus live image thumbnails, and a macOS-style **column view** (`Ctrl+3`): pick a folder and the next column opens beside it, with breadcrumbs, history and file operations all following your deepest selection. Click column headers to sort; folders-first ordering is optional.
 - **Live preview pane** (`F3`) — shows text, images and file information beside the listing, including kind, size, modification time and location. PDF files show the first page when `pdftoppm` (poppler-utils) is installed, and video files show a frame when `ffmpeg` is installed. Saved tags and ratings also appear here.
-- **Permissions, owner and tags columns** — the View menu can add **Permissions**, **Owner** and **Tags** columns to list view. They are off by default and are hidden in column view. On Unix, owner is shown as `user:group`. On Windows the owner column shows a dash.
+- **Permissions, owner and tags columns** — the View menu can add **Permissions**, **Owner** and **Tags** columns to list view. They are off by default and are hidden in column view. Owner is shown as `user:group`.
 - **Hidden files** — show or hide dotfiles with `Ctrl+H`.
 - **Properties** (`Alt+Return`) — type, location, permissions, modification time and link target; for folders, recursive size and item counts are calculated in the background.
 
@@ -105,7 +105,7 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 - **Context menus** — right-click any row or the empty area; menus are fully keyboard navigable (`Up` / `Down` / `Return` / `Escape`).
 - **Undo and redo** — `Ctrl+Z` undoes, and `Ctrl+Shift+Z` or `Ctrl+Y` redoes. Copy, paste, duplicate, move, rename, creating a file or folder, moving to the Trash, and creating or extracting an archive can be undone when the operation did not destroy data. Permanent deletion is not undoable, and neither is a copy or move that replaced an existing item. History lasts only while Parvaz is open and keeps at most 50 entries.
 - **Archives** — *Compress…* writes a ZIP of the selection. *Extract Here* opens ZIP, tar, tar.gz, tar.bz2 and tar.xz into a new folder beside the archive. Both need Python 3. Unsafe paths inside an archive are rejected.
-- **SHA-256 checksum** — shows the SHA-256 digest of the selected file (`sha256sum` on Linux, `certutil` on Windows).
+- **SHA-256 checksum** — shows the SHA-256 digest of the selected file via `sha256sum`.
 - **Symbolic links** — *Create symbolic link* makes a link beside each selected item.
 - **Copy file name** — copies the selected file names, without the full path.
 - **Selection tools** — *Invert selection* (`Ctrl+Shift+A`) and *Select by pattern…* (`Ctrl+Shift+S`, with `*` and `?` wildcards).
@@ -118,18 +118,17 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 - **Disk usage bars** — mounted drives show a thin usage bar with a free-space caption (for example *45 GB free of 128 GB*) in the sidebar and on the overview cards; unmounted drives show their capacity and *Not mounted*. Usage is also in the device tooltip with the used percentage.
 - **Mount, unmount and eject** — unmounted volumes appear dimmed with an accent icon. Click one to mount it and jump straight into its files, or right-click for **Mount**, **Unmount**, **Open** or **Eject**. Eject first unmounts a mounted filesystem and then asks GIO or UDisks2 to eject the drive/media; failures (for example a busy device) are shown as a toast without touching the data. System partitions are never offered for unmount.
 - **Encrypted volumes (LUKS)** — UDisks2 encrypted devices appear with a lock icon, even while locked. Click or choose **Unlock** to enter the passphrase in a masked dialog; Parvaz calls UDisks2 `Encrypted.Unlock`, refreshes the device list and tries to mount the cleartext filesystem. Unlocked cleartext devices offer **Lock** in the context menu; locking is refused with a reminder until the filesystem has been unmounted. Passphrases are only passed to UDisks2 in memory and are never stored or logged; wrong passphrases and D-Bus errors appear as toasts.
-- **Network connections** — the main menu's **Connect to Server…** opens a dialog for **SMB/Windows shares, SFTP, FTP and WebDAV (HTTP/HTTPS)** with server, optional port, share/path, username and SMB domain fields. Saved connections appear in a **Network** section in the sidebar and in the **This PC** overview; click to connect/open, or right-click for **Connect** / **Disconnect**, **Edit…** and **Remove**. The location bar (`Ctrl+L`) also accepts `smb://…`, `sftp://…`, `ftp://…`, `dav://…` and `davs://…` URIs (plus GIO-supported `nfs://`/`afp://`), including IPv6 literals in brackets. Filesystem opening goes through GIO/GVfs; passwords are requested by the system mount dialog and are not stored by Parvaz. Only connection metadata is saved in `~/.config/parvaz/connections.conf` (mode `0600`), and passwords included in a typed URI are stripped from the URI shown in notifications.
-- **Backends** — phones and removable media are mounted through GIO/GVfs (`gvfs-mtp`, `gvfs-gphoto2`, `gvfs-udisks2`), network shares through `gvfs`/`gvfs-smb`, and partitions and LUKS volumes through UDisks2. Hot-plug, mount and encryption changes appear live.
+- **Local network discovery** — **Local Network** in the sidebar (or the card in **This PC**) opens a dedicated page that scans the LAN with Avahi/DNS-SD (`avahi-browse`) in the background. It lists advertised **SMB/Samba**, **SFTP**, **FTP** and **WebDAV** computers as clickable cards, with scanning, empty, unavailable (Avahi missing) and error states, plus a **Refresh** button. IPv4 addresses are preferred over IPv6, SMB and workstation records are deduplicated, and non-default ports are kept. Discovered services also appear under the sidebar’s **Network** section. Discovery is passive: only services that devices advertise via mDNS appear; you can always connect directly.
+- **Network connections** — the main menu’s **Connect to Server…** (also on the Local Network page) opens a dialog for **SMB/Samba shares, SFTP, FTP and WebDAV (HTTP/HTTPS)** with server, optional port, share/path, username and SMB domain fields. Saved connections appear in the sidebar’s **Network** section, on the Local Network page and in the **This PC** overview; click to connect/open, or right-click for **Connect** / **Disconnect**, **Edit…** and **Remove**. The location bar (`Ctrl+L`) also accepts `smb://…`, `sftp://…`, `ftp://…`, `dav://…` and `davs://…` URIs (plus GIO-supported `nfs://`/`afp://`), including IPv6 literals in brackets. Filesystem opening goes through GIO/GVfs; passwords are requested by the system mount dialog and are not stored by Parvaz. Only connection metadata is saved in `~/.config/parvaz/connections.conf` (mode `0600`), and passwords included in a typed URI are stripped from the URI shown in notifications.
+- **Backends** — phones and removable media are mounted through GIO/GVfs (`gvfs-mtp`, `gvfs-gphoto2`, `gvfs-udisks2`), network shares through `gvfs` with its SMB/SFTP/FTP/WebDAV backends, and partitions and LUKS volumes through UDisks2. Hot-plug, mount and encryption changes appear live. LAN discovery needs `avahi-daemon` and `avahi-utils`; without them the Local Network page explains how to enable it.
 - **Kernel fallback (Linux)** — if UDisks2 or GVfs does not report a volume, Parvaz also looks at sysfs, `/proc/self/mountinfo` and USB device descriptors. That path is meant to surface partitions, removable disks, optical drives that contain a disc, and phones or cameras connected over USB, including MTP/PTP devices that are plugged in but not mounted. Mounting a block device found this way uses `udisksctl` when it is available; mounting a phone uses GVfs MTP, then PTP.
-- **Not verified on real hardware** — device detection, LUKS unlock/lock, eject and live network connections were developed without a physical USB flash drive, CD, external disk, phone, LUKS volume or SMB/SFTP/FTP/WebDAV server attached to the development machine. They are covered by automated unit tests with synthetic UDisks2/GVfs replies and URI/parser tests, and error paths are surfaced as dialogs/toasts, but real hardware and server credentials were not available for end-to-end verification. Treat these features as implemented and unit-tested, not hardware- or server-proven.
-- **Windows** — the Linux `/proc`, `/sys`, UDisks2 and GVfs detection does not apply. Drives come from GLib's Windows volume monitor; LUKS and network connections that depend on UDisks2/GVfs are Linux-only.
+- **Not verified on real hardware** — device detection, LUKS unlock/lock, eject, live network connections and LAN discovery were developed without a physical USB flash drive, CD, external disk, phone, LUKS volume, LAN peer or SMB/SFTP/FTP/WebDAV server attached to the development machine. They are covered by automated unit tests with synthetic UDisks2/GVfs replies, Avahi record-parser tests and URI tests, and error/unavailable states are surfaced in the UI, but real hardware, LAN peers and server credentials were not available for end-to-end verification. Treat these features as implemented and unit-tested, not hardware- or server-proven.
 
 ### Terminal
 
 - **Embedded terminal** (`F4`) opens a terminal panel inside the window, in the current folder. It runs a shell on a pseudo-terminal and draws a simple VT100-style screen. Colours and text attributes are not shown. *Terminal: go to current folder* in the menu changes the panel's directory.
 - **Open Terminal Here** (`Shift+F4`) opens a separate terminal in the current folder. Parvaz auto-detects kitty, alacritty, foot, wezterm, konsole, gnome-terminal and xterm.
 - Set a custom command in Preferences (use `{dir}` for the folder path) or override it with `PARVAZ_TERMINAL`.
-- **Windows** — the embedded terminal is not available. The panel only says so; the menu can still open an external terminal.
 
 ### Theming and personalization
 
@@ -137,11 +136,11 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 - **Built-in fallback** — without Noctalia, a built-in Material dark/light palette is used. The theme source can be set to *Follow Noctalia (live)*, *Built-in dark* or *Built-in light* in Preferences.
 - **Preferences** (`Ctrl+,`) — General, Views, Appearance and Files & Tools pages cover behaviour, view defaults, preview pane, grid icon size, recursive search default, theme mode, language, terminal command, pinned folders, shortcuts and About. Changes are saved to `~/.config/parvaz/settings.ini`; the interface language takes effect on the next start.
 
-### Bundled Vazirmatn font
+### Bundled Inter and Vazirmatn fonts
 
-- **Vazirmatn** Regular and Bold are built into the binary, with the SIL Open Font License in `data/fonts/Vazirmatn-OFL.txt`.
-- At startup the files are written to the user cache (`~/.cache/parvaz/fonts` on Linux) and registered with fontconfig for this process only. They are not installed into the user's or the system's font directories.
-- Interface text, including Persian, uses Vazirmatn. The embedded terminal stays monospace.
+- **Inter 4.1** (Regular, Medium, SemiBold, Bold) is bundled for English/Latin text, and **Vazirmatn** (Regular, Bold) for Persian/Arabic-script text. Both are under the SIL Open Font License 1.1 (`data/fonts/Inter-OFL.txt` and `data/fonts/Vazirmatn-OFL.txt`).
+- At startup the files are written to the user cache (`~/.cache/parvaz/fonts`) and registered with fontconfig for this process only. They are not installed into the user's or the system's font directories.
+- The interface uses **Inter** as its primary family in English and **Vazirmatn** as its primary family in Persian, with the other family as fallback for mixed-script file names. The embedded terminal stays monospace.
 
 ### Bilingual interface (English & Persian)
 
@@ -150,13 +149,17 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 
 ## Installation
 
-The published [GitHub Release](https://github.com/TheGreatAzizi/Parvaz-File-Manager/releases) is still the Arch-built x86_64 Linux tarball. The AppImage and the Windows zip and installer described below are built locally from this source tree. They are **not** attached to the current GitHub Release, and the release workflow still packages only that Arch tarball.
+Parvaz is a **Linux-only** application. Every tagged release is built and tested by GitHub Actions on Arch Linux, Ubuntu 24.04 and current Fedora ([`.github/workflows/release.yml`](.github/workflows/release.yml)) and published under [Releases](https://github.com/TheGreatAzizi/Parvaz-File-Manager/releases/latest) with SHA-256 checksums:
 
-See also [packaging/INSTALL.md](packaging/INSTALL.md).
+- `parvaz-<version>-x86_64-linux.tar.gz` — Arch Linux / Parch tarball
+- `parvaz_<version>_amd64.deb` — Debian 13 / Ubuntu 24.04 and newer
+- `parvaz-<version>-1.x86_64.rpm` — current Fedora
+- `Parvaz-<version>-x86_64.AppImage` — portable build for recent distributions
+- matching `.sha256` files for every download
 
-### Prebuilt release
+Replace `<version>` with the release number (for example `0.2.3`). See also [packaging/INSTALL.md](packaging/INSTALL.md).
 
-Every tagged release is built and tested on Arch Linux by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) and published with a SHA-256 checksum. Download `parvaz-<version>-x86_64-linux.tar.gz` and `parvaz-<version>-x86_64-linux.tar.gz.sha256` from [Releases](https://github.com/TheGreatAzizi/Parvaz-File-Manager/releases/latest), then install per-user:
+### Arch Linux / Parch (tarball)
 
 ```sh
 sudo pacman -S --needed gtk4 libadwaita
@@ -164,47 +167,55 @@ sha256sum -c parvaz-<version>-x86_64-linux.tar.gz.sha256
 tar -xzf parvaz-<version>-x86_64-linux.tar.gz -C ~/.local --strip-components=1
 ```
 
-Replace `<version>` with the release number (for example `0.2.0`). The archive contains `bin/parvaz`, the desktop entry, the scalable icon, `LICENSE` and this README. Make sure `~/.local/bin` is in your `PATH`, then launch **Parvaz** from your application launcher or run `parvaz`.
+The archive contains `bin/parvaz`, the desktop entry, the scalable icon, `LICENSE`, both READMEs and the font licenses. Make sure `~/.local/bin` is in your `PATH`, then launch **Parvaz** from your application launcher or run `parvaz`.
 
-For USB drives, partitions, phones and network shares in the sidebar, also install the optional device stack (`gvfs-smb` adds SMB/Windows shares):
+For USB drives, partitions, phones and network browsing, also install the optional stack (`gvfs-smb` adds SMB/Samba shares and `avahi` provides `avahi-browse` for LAN discovery):
 
 ```sh
-sudo pacman -S --needed udisks2 gvfs gvfs-smb gvfs-mtp gvfs-gphoto2 libmtp
+sudo pacman -S --needed udisks2 gvfs gvfs-smb gvfs-mtp gvfs-gphoto2 libmtp avahi
 ```
 
-### Linux AppImage (recent distributions, not only Arch)
+### Debian / Ubuntu (24.04 or newer)
 
-`packaging/build-appimage.sh` builds `Parvaz-<version>-x86_64.AppImage`. The AppImage bundles GTK 4, libadwaita and most libraries, but not glibc, so the system needs **glibc 2.39 or newer**: Ubuntu 24.04+, Debian 13+, Fedora 40+, and current Arch or openSUSE Tumbleweed.
-
-It was run on Debian 13. Ubuntu 22.04 (glibc 2.35) was tested and does **not** run it. Older distributions are outside that baseline.
+The `.deb` is built on Ubuntu 24.04 against GTK 4.14 and libadwaita 1.5; it requires glibc 2.39 or newer, so it installs on Ubuntu 24.04+ and Debian 13+.
 
 ```sh
+sha256sum -c parvaz_<version>_amd64.deb.sha256
+sudo apt install ./parvaz_<version>_amd64.deb
+```
+
+Optional device, network and discovery helpers:
+
+```sh
+sudo apt install udisks2 gvfs gvfs-backends gvfs-fuse avahi-daemon avahi-utils
+```
+
+### Fedora (current release)
+
+The RPM is built on the current Fedora release against that release's GTK 4 and libadwaita; use a current Fedora rather than an older release with older libraries.
+
+```sh
+sha256sum -c parvaz-<version>-1.x86_64.rpm.sha256
+sudo dnf install ./parvaz-<version>-1.x86_64.rpm
+```
+
+Optional device, network and discovery helpers:
+
+```sh
+sudo dnf install udisks2 gvfs gvfs-fuse gvfs-smb gvfs-mtp gvfs-gphoto2 avahi avahi-tools
+```
+
+### AppImage (recent distributions, not only Arch)
+
+`Parvaz-<version>-x86_64.AppImage` bundles GTK 4, libadwaita and most libraries, but not glibc, so the system needs **glibc 2.39 or newer**: Ubuntu 24.04+, Debian 13+, Fedora 40+, and current Arch or openSUSE Tumbleweed. Ubuntu 22.04 (glibc 2.35) does **not** run it.
+
+```sh
+sha256sum -c Parvaz-<version>-x86_64.AppImage.sha256
 chmod +x Parvaz-<version>-x86_64.AppImage
 ./Parvaz-<version>-x86_64.AppImage
 ```
 
-If FUSE is not available, run it with `APPIMAGE_EXTRACT_AND_RUN=1`. Build it on Ubuntu 24.04 or a distribution with a similar baseline:
-
-```sh
-packaging/build-appimage.sh
-```
-
-### Windows (experimental)
-
-These packages were built by cross-compiling from Linux and were run **only under Wine**, not on a real Windows machine.
-
-- Portable: extract `parvaz-<version>-windows-x86_64.zip` and run `parvaz.exe`.
-- Installer: run `parvaz-<version>-windows-x86_64-setup.exe`. It installs per user into `%LOCALAPPDATA%\Programs\Parvaz` and adds Start menu and desktop shortcuts. It is not code-signed.
-
-Build them with `packaging/windows/build-windows.sh` (MinGW-w64 plus the MSYS2 GTK 4 / libadwaita packages) and `makensis packaging/windows/parvaz.nsi`.
-
-Known Windows limitations:
-
-- The embedded terminal (`F4`) is not available; the menu can still open an external terminal.
-- Device detection that reads `/proc`, `/sys`, UDisks2 and GVfs is Linux-only. Drives come from GLib's Windows volume monitor; LUKS unlock/lock and network connections that depend on UDisks2/GVfs are Linux-only.
-- Undo uses `cp`, and archives use Python; these were not checked on real Windows.
-- PDF and video previews need `pdftoppm` and `ffmpeg` on `PATH`.
-- The owner column shows a dash.
+If FUSE is not available, run it with `APPIMAGE_EXTRACT_AND_RUN=1`. Build one locally on Ubuntu 24.04 (or a distribution with the same baseline) with `packaging/build-appimage.sh`; `packaging/build-deb.sh` and `packaging/build-rpm.sh` build the `.deb` and `.rpm` locally on Debian/Ubuntu and Fedora respectively.
 
 ### Build and install from source
 
@@ -308,13 +319,15 @@ Saved values include view mode, hidden files, preview pane, sort column and dire
 
 ## Requirements
 
+- **System:** Linux only (packages built for x86_64; source builds on other Linux architectures)
 - **Desktop:** Wayland compositor — developed and tested on Hyprland
-- **Runtime:** GTK 4.14+ and libadwaita 1.6+ (Arch packages: `gtk4`, `libadwaita`)
+- **Runtime:** GTK 4.14+ and libadwaita 1.5+ (Arch packages: `gtk4`, `libadwaita`)
 - **Build:** Rust toolchain, edition 2021 (Arch packages: `rust`, `pkgconf`)
-- **Optional devices:** `udisks2`, `gvfs`, `gvfs-smb` (SMB shares), `gvfs-mtp`, `gvfs-gphoto2` and an MTP helper such as `libmtp`; mounted volumes are still listed without them
+- **Optional devices and network:** `udisks2`, `gvfs` with SMB/SFTP/FTP/WebDAV backends (`gvfs-smb`, on Debian/Ubuntu `gvfs-backends`), `gvfs-mtp`, `gvfs-gphoto2` and an MTP helper such as `libmtp`; mounted volumes are still listed without them
+- **Optional LAN discovery:** `avahi-daemon` and `avahi-utils` (`avahi-browse`); without them the Local Network page shows an explanation and direct server connections still work
 - **Optional previews:** `poppler-utils` (`pdftoppm`) for PDF preview and `ffmpeg` for video preview
 - **Optional archives:** Python 3, for creating and extracting archives
-- **Font:** none to install; Vazirmatn is bundled
+- **Fonts:** none to install; Inter and Vazirmatn are bundled
 
 ## Theming and icon
 
@@ -324,7 +337,7 @@ The interface palette is generated at runtime by `src/theme.rs` from Noctalia's 
 
 ### Icon attribution
 
-Vazirmatn, in `data/fonts/`, is © The Vazirmatn Project Authors and licensed under the [SIL Open Font License 1.1](data/fonts/Vazirmatn-OFL.txt).
+Vazirmatn, in `data/fonts/`, is © The Vazirmatn Project Authors and licensed under the [SIL Open Font License 1.1](data/fonts/Vazirmatn-OFL.txt). Inter 4.1, in `data/fonts/`, is © The Inter Project Authors and licensed under the [SIL Open Font License 1.1](data/fonts/Inter-OFL.txt).
 
 The dove glyph in `data/parvaz.svg` is [“dove” from Font Awesome Free 6 (Solid)](https://fontawesome.com/icons/dove), © Fonticons, Inc., licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The rounded dark tile, gradient and placement are original to Parvaz and licensed with the project under GPL-3.0-or-later.
 
@@ -334,9 +347,7 @@ The [Release workflow](.github/workflows/release.yml) runs on tags matching `v*`
 
 1. Bump `version` in `Cargo.toml` and commit the change.
 2. Push a matching tag, for example `git tag v0.2.0 && git push origin v0.2.0` — the tag must equal `v<version>`.
-3. The workflow validates the desktop entry, runs the unit tests and builds the release binary inside an Arch Linux container, packages `parvaz-<version>-x86_64-linux.tar.gz` with its `.sha256`, and publishes a GitHub Release with bilingual install notes.
-
-That workflow does not build the AppImage or the Windows zip and installer. Those are produced locally with the scripts under `packaging/`.
+3. The workflow validates the desktop entry and runs the unit tests on Arch Linux, Ubuntu 24.04 and current Fedora. It builds the Arch tarball (`parvaz-<version>-x86_64-linux.tar.gz`), the Debian/Ubuntu package (`parvaz_<version>_amd64.deb`), the Fedora RPM (`parvaz-<version>-1.x86_64.rpm`) and the AppImage (`Parvaz-<version>-x86_64.AppImage`), each with a `.sha256` checksum, then publishes them together with bilingual install notes on the GitHub Release.
 
 Running the workflow manually from the Actions tab does the same using the version currently in `Cargo.toml`, creating the tag and release for you.
 

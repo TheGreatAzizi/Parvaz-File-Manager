@@ -16,6 +16,7 @@ mod fileops;
 mod i18n;
 mod model;
 mod network;
+mod network_page;
 mod openwith;
 mod overview;
 mod prefs;
@@ -23,10 +24,6 @@ mod preview;
 mod properties;
 mod sidebar;
 mod tags;
-#[cfg(unix)]
-mod terminal;
-#[cfg(not(unix))]
-#[path = "terminal_stub.rs"]
 mod terminal;
 mod theme;
 mod thumbs;
@@ -51,8 +48,9 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::FAILURE;
     }
 
-    // Register the bundled Vazirmatn font for this process before any widget
-    // is created, so the interface does not depend on system fonts.
+    // Register the bundled Vazirmatn (Persian) and Inter (English) fonts for
+    // this process before any widget is created, so the interface does not
+    // depend on system fonts.
     fonts::install();
 
     if i18n::is_rtl() {

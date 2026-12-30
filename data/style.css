@@ -1,10 +1,3 @@
-/* Bundled Vazirmatn (SIL OFL 1.1) for all interface text. */
-window,
-popover,
-tooltip {
-  font-family: "Vazirmatn", sans-serif;
-}
-
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /*
  * Parvaz — interface theme.
@@ -13,6 +6,9 @@ tooltip {
  * src/theme.rs from the active Noctalia (Material You) palette. When
  * Noctalia changes wallpaper / colours, the palette provider is reloaded and
  * the whole interface restyles live.
+ *
+ * Interface fonts (Vazirmatn for Persian, Inter for English) are selected in
+ * src/fonts.rs and emitted by src/theme.rs ahead of this stylesheet.
  */
 
 /* ----- Window & header bar ---------------------------------------------- */
@@ -453,7 +449,7 @@ gridview.parvaz-grid > child:selected .parvaz-grid-cell .parvaz-grid-label {
 
 .parvaz-sidebar {
   background-color: @parvaz_sidebar;
-  background-image: linear-gradient(to bottom, alpha(@parvaz_accent, 0.045), alpha(@parvaz_accent, 0));
+  background-image: linear-gradient(to bottom, alpha(@parvaz_accent, 0.055), alpha(@parvaz_accent, 0) 170px);
   color: @parvaz_sidebar_fg;
   border-right: 1px solid @parvaz_border;
 }
@@ -464,11 +460,14 @@ gridview.parvaz-grid > child:selected .parvaz-grid-cell .parvaz-grid-label {
 }
 
 .parvaz-sidebar listbox {
-  padding: 6px 8px 12px 8px;
+  padding: 8px 8px 14px 8px;
 }
 
 .parvaz-sidebar row {
+  padding: 0;
   background-color: transparent;
+  border-radius: 10px;
+  transition: background-color 120ms ease-out, box-shadow 120ms ease-out;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-heading {
@@ -481,53 +480,51 @@ gridview.parvaz-grid > child:selected .parvaz-grid-cell .parvaz-grid-label {
 .parvaz-sidebar row.parvaz-sidebar-heading label {
   color: @parvaz_muted;
   opacity: 1;
-  font-size: 0.76em;
-  font-weight: 800;
-  margin-top: 14px;
-  margin-bottom: 4px;
-  margin-left: 10px;
-  margin-right: 10px;
+  font-size: 0.74em;
+  font-weight: 700;
+  letter-spacing: 0.02em;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-separator {
   padding: 0;
-  margin: 8px 6px;
+  margin: 7px 8px;
   min-height: 0;
   background-color: transparent;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-separator separator {
-  background-color: @parvaz_border;
+  background-color: alpha(@parvaz_border, 0.9);
   min-height: 1px;
   margin: 0;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item {
   padding: 0;
-  margin: 1px 0;
-  min-height: 30px;
-  border-radius: 8px;
-  transition: background-color 120ms ease-out;
+  margin: 2px 0;
+  min-height: 36px;
+  border-radius: 10px;
+  transition: background-color 120ms ease-out, box-shadow 120ms ease-out;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item:hover:not(:selected) {
   background-color: @parvaz_hover;
 }
 
-/* Finder-style sidebar selection: solid accent, no border. */
+/* Finder-style sidebar selection: solid accent with a soft lift. */
 .parvaz-sidebar row.parvaz-sidebar-item:selected {
   background-color: @parvaz_accent;
   color: @parvaz_accent_fg;
-  box-shadow: none;
+  box-shadow: 0 1px 5px alpha(@parvaz_accent, 0.28);
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item image {
   color: @parvaz_muted;
   opacity: 1;
+  transition: color 120ms ease-out;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item:hover:not(:selected) image {
-  color: @parvaz_fg;
+  color: @parvaz_sidebar_fg;
   opacity: 1;
 }
 
@@ -537,13 +534,13 @@ gridview.parvaz-grid > child:selected .parvaz-grid-cell .parvaz-grid-label {
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item label {
-  color: @parvaz_fg;
+  color: @parvaz_sidebar_fg;
   opacity: 1;
   font-weight: 500;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item:hover:not(:selected) label {
-  color: @parvaz_fg;
+  color: @parvaz_sidebar_fg;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-item:selected label {
@@ -639,16 +636,16 @@ popover.parvaz-context-menu modelbutton:hover {
   opacity: 1;
 }
 
-/* ----- Sidebar: devices -------------------------------------------------- */
+/* ----- Sidebar: devices & network ---------------------------------------- */
 
 .parvaz-sidebar row.parvaz-sidebar-device.parvaz-device-mounted image {
   color: @parvaz_sidebar_fg;
-  opacity: 0.9;
+  opacity: 0.92;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-device.parvaz-device-unmounted image {
   color: @parvaz_accent;
-  opacity: 0.85;
+  opacity: 0.88;
 }
 
 .parvaz-sidebar row.parvaz-sidebar-device.parvaz-device-unmounted label {
@@ -657,27 +654,29 @@ popover.parvaz-context-menu modelbutton:hover {
 }
 
 .parvaz-sidebar row.parvaz-sidebar-device.parvaz-device-unmounted:hover:not(:selected) label {
-  color: @parvaz_fg;
+  color: @parvaz_sidebar_fg;
   font-style: normal;
 }
 
-.parvaz-sidebar row.parvaz-sidebar-device:selected image {
+.parvaz-sidebar row.parvaz-sidebar-device:selected image,
+.parvaz-sidebar row.parvaz-sidebar-connection:selected image,
+.parvaz-sidebar row.parvaz-sidebar-network:selected image,
+.parvaz-sidebar row.parvaz-sidebar-lan-service:selected image {
   color: @parvaz_accent_fg;
   opacity: 1;
 }
 
-.parvaz-sidebar row.parvaz-sidebar-connection image {
+.parvaz-sidebar row.parvaz-sidebar-connection image,
+.parvaz-sidebar row.parvaz-sidebar-network image,
+.parvaz-sidebar row.parvaz-sidebar-lan-service image {
   color: @parvaz_accent;
-  opacity: 0.9;
+  opacity: 0.92;
 }
 
-.parvaz-sidebar row.parvaz-sidebar-connection:hover:not(:selected) image {
-  color: @parvaz_fg;
-  opacity: 1;
-}
-
-.parvaz-sidebar row.parvaz-sidebar-connection:selected image {
-  color: @parvaz_accent_fg;
+.parvaz-sidebar row.parvaz-sidebar-connection:hover:not(:selected) image,
+.parvaz-sidebar row.parvaz-sidebar-network:hover:not(:selected) image,
+.parvaz-sidebar row.parvaz-sidebar-lan-service:hover:not(:selected) image {
+  color: @parvaz_sidebar_fg;
   opacity: 1;
 }
 
@@ -897,6 +896,36 @@ button.parvaz-overview-card.parvaz-device-unmounted .parvaz-overview-card-title 
 .parvaz-overview-empty-title {
   font-weight: 700;
   color: @parvaz_fg;
+}
+
+/* ----- Local network page ------------------------------------------------ */
+
+.parvaz-network-page {
+  color: @parvaz_view_fg;
+}
+
+.parvaz-network-actions button {
+  min-height: 32px;
+  border-radius: 999px;
+}
+
+.parvaz-network-status {
+  padding: 30px 24px;
+}
+
+.parvaz-network-status .parvaz-network-spinner {
+  color: @parvaz_accent;
+}
+
+.parvaz-network-status .parvaz-network-status-error {
+  color: @parvaz_error;
+}
+
+.parvaz-network-hint {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px dashed @parvaz_border;
+  background-color: @parvaz_surface_1;
 }
 
 /* ----- Preferences window ------------------------------------------------ */

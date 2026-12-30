@@ -127,43 +127,29 @@ fn unescape_path(s: &str) -> PathBuf {
             }
         }
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStringExt;
-        PathBuf::from(std::ffi::OsString::from_vec(out))
-    }
-    #[cfg(not(unix))]
-    {
-        PathBuf::from(String::from_utf8_lossy(&out).into_owned())
-    }
+    use std::os::unix::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
 fn escape_path(path: &Path) -> String {
     if let Some(s) = path.to_str() {
         return escape(s);
     }
-    // Non-UTF-8 path (possible on Unix): escape raw bytes so the exact path
-    // survives a save/load round trip. Printable ASCII stays readable.
+    // Non-UTF-8 path: escape raw bytes so the exact path survives a save/load
+    // round trip. Printable ASCII stays readable.
+    use std::os::unix::ffi::OsStrExt;
     let mut out = String::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        for &b in path.as_os_str().as_bytes() {
-            match b {
-                b'\\' => out.push_str("\\\\"),
-                b'\t' => out.push_str("\\t"),
-                b'\n' => out.push_str("\\n"),
-                b'\r' => out.push_str("\\r"),
-                0x20..=0x7e => out.push(b as char),
-                _ => out.push_str(&format!("\\x{b:02x}")),
-            }
+    for &b in path.as_os_str().as_bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'\t' => out.push_str("\\t"),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02x}")),
         }
-        out
     }
-    #[cfg(not(unix))]
-    {
-        escape(&path.to_string_lossy())
-    }
+    out
 }
 
 /// Split user input ("کار، مهم, فوری") into clean, de-duplicated tags.
@@ -322,7 +308,6 @@ mod tests {
         assert_eq!(m.badge(), "a  ★★★☆☆");
         assert!(Meta::default().is_empty());
     }
-    #[cfg(unix)]
     #[test]
     fn roundtrip_non_utf8_path() {
         use std::os::unix::ffi::OsStringExt;
