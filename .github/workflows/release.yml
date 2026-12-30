@@ -97,13 +97,16 @@ jobs:
             "$pkg/share/licenses/parvaz/"
           (cd dist && tar --owner=0 --group=0 -czf "${name}.tar.gz" "$name")
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
+          rm -rf "$pkg"
           ls -lh dist
 
       - name: Upload Arch tarball
         uses: actions/upload-artifact@v7
         with:
           name: parvaz-arch-tarball
-          path: dist/*
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
           if-no-files-found: error
           retention-days: 14
 
