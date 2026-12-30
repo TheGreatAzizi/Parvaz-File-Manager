@@ -134,7 +134,7 @@ jobs:
           ```
 
           Make sure `~/.local/bin` is in your `PATH`, then launch **Parvaz** from your application launcher or run `parvaz`.
-          For USB drives, partitions and phones in the sidebar, also install `udisks2`, `gvfs`, `gvfs-mtp`, `gvfs-gphoto2` and `libmtp`.
+          For USB drives, LUKS volumes, network shares and phones, also install `udisks2`, `gvfs`, `gvfs-smb`, `gvfs-mtp`, `gvfs-gphoto2` and `libmtp`.
 
           ### نصب روی آرچ / پارچ لینوکس
 
@@ -143,7 +143,7 @@ jobs:
           tar -xzf @PACKAGE@ -C ~/.local --strip-components=1
           ```
 
-          مطمئن شوید `~/.local/bin` در `PATH` شما قرار دارد، سپس **پرواز** را از فهرست برنامه‌ها اجرا کنید یا در پایانه `parvaz` را بزنید. برای شناسایی فلش، پارتیشن و گوشی در کناربرگ، بسته‌های `udisks2`، `gvfs`، `gvfs-mtp`، `gvfs-gphoto2` و `libmtp` را نیز نصب کنید.
+          مطمئن شوید `~/.local/bin` در `PATH` شما قرار دارد، سپس **پرواز** را از فهرست برنامه‌ها اجرا کنید یا در پایانه `parvaz` را بزنید. برای فلش، حجم‌های LUKS، اشتراک‌های شبکه و گوشی در کناربرگ، بسته‌های `udisks2`، `gvfs`، `gvfs-smb`، `gvfs-mtp`، `gvfs-gphoto2` و `libmtp` را نیز نصب کنید.
 
           ### Assets
 

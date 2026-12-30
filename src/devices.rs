@@ -40,6 +40,61 @@ pub struct BlockDevice {
     pub removable: bool,
     pub ejectable: bool,
     pub hint_system: bool,
+    /// UDisks2 Drive object path, used for Eject.
+    pub drive_path: String,
+    /// When this filesystem is the cleartext device of an unlocked encrypted
+    /// volume, the object path of the `org.freedesktop.UDisks2.Encrypted`
+    /// backing device (for example `/org/freedesktop/UDisks2/block_devices/sdb1`).
+    pub crypto_backing: Option<String>,
+}
+
+/// A LUKS (or other) encrypted block device reported by UDisks2.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EncryptedDevice {
+    /// Object path of the encrypted block device itself.
+    pub object_path: String,
+    /// Kernel device node, e.g. `/dev/sdb1`.
+    pub device: String,
+    pub label: String,
+    pub drive_model: String,
+    pub drive_path: String,
+    pub size: u64,
+    /// Display hint such as `LUKS`, `LUKS2`, `BitLocker` or `TCRYPT`.
+    pub hint_type: String,
+    /// Object path of the cleartext device when unlocked; empty or `/` locked.
+    pub cleartext_device: String,
+    pub cleartext_node: Option<String>,
+    pub cleartext_mount_points: Vec<PathBuf>,
+    pub cleartext_fs_type: String,
+    pub removable: bool,
+    pub ejectable: bool,
+    pub hint_system: bool,
+}
+
+impl EncryptedDevice {
+    pub fn is_unlocked(&self) -> bool {
+        !self.cleartext_device.is_empty() && self.cleartext_device != "/"
+    }
+
+    pub fn is_locked(&self) -> bool {
+        !self.is_unlocked()
+    }
+}
+
+/// Everything discovered from UDisks2 in one worker pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UDisksSnapshot {
+    pub blocks: Vec<BlockDevice>,
+    pub encrypted: Vec<EncryptedDevice>,
+}
+
+/// Link stored on the cleartext device of an unlocked encrypted volume so the
+/// context menu can offer Lock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncryptedRef {
+    pub object_path: String,
+    pub hint: String,
+    pub cleartext_object: String,
 }
 
 /// Broad category used by the sidebar and the "This PC" overview to group
@@ -174,7 +229,15 @@ pub enum DeviceKind {
         mount: Option<gio::Mount>,
     },
     /// Backed by UDisks2.
-    UDisks { object_path: String },
+    UDisks {
+        object_path: String,
+        drive_path: Option<String>,
+    },
+    /// A locked LUKS/encrypted volume backed by `org.freedesktop.UDisks2.Encrypted`.
+    UDisksEncrypted {
+        object_path: String,
+        drive_path: Option<String>,
+    },
     /// Found from the kernel (sysfs / mountinfo) when UDisks2 and GIO did not
     /// report it. `device` is the block device node, empty for phones.
     Kernel { device: String },
@@ -195,11 +258,26 @@ pub struct Device {
     pub detail: String,
     /// Capacity reported by UDisks2 or sysfs, when known.
     pub size_bytes: Option<u64>,
+    /// Whether the underlying drive supports a safe hardware/media eject.
+    pub can_eject: bool,
+    /// Present when this is the cleartext filesystem of an unlocked encrypted
+    /// volume; lets the menu lock the backing device again.
+    pub encrypted: Option<EncryptedRef>,
 }
 
 impl Device {
     pub fn is_mounted(&self) -> bool {
         self.mount_path.is_some()
+    }
+
+    /// True for a locked LUKS/encrypted volume waiting for a passphrase.
+    pub fn is_locked_encrypted(&self) -> bool {
+        matches!(self.kind, DeviceKind::UDisksEncrypted { .. })
+    }
+
+    /// True for the cleartext filesystem of an unlocked encrypted volume.
+    pub fn can_lock_encrypted(&self) -> bool {
+        self.encrypted.is_some()
     }
 
     /// Capacity/free-space numbers for mounted local filesystems. Remote
@@ -264,22 +342,123 @@ fn gvfs_component(path: &Path) -> Option<String> {
     }
 }
 
-/// Turn a GVfs mount id into something friendlier for a subtitle.
-fn decode_gvfs_id(id: &str) -> String {
+fn decode_gvfs_value(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hi = (b[i + 1] as char).to_digit(16);
+            let lo = (b[i + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_gvfs_fields(rest: &str) -> HashMap<String, String> {
+    rest.split(',')
+        .filter_map(|part| {
+            part.split_once('=').map(|(k, v)| {
+                (k.to_string(), decode_gvfs_value(v))
+            })
+        })
+        .collect()
+}
+
+fn gvfs_field<'a>(fields: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    fields.get(key).map(|s| s.as_str()).filter(|s| !s.is_empty())
+}
+
+fn encode_uri_part(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn encode_uri_path(path: &str) -> String {
+    path.split('/')
+        .filter(|s| !s.is_empty())
+        .map(encode_uri_part)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Turn a GVfs mount id into something friendlier for a subtitle and for
+/// matching saved network connections. For example
+/// `smb-share:server=nas,share=media` becomes `smb://nas/media`, and
+/// `sftp:host=nas,user=ali` becomes `sftp://ali@nas/`. Components are
+/// percent-encoded so the result is a valid URI that
+/// `NetworkConnection::parse_uri` can parse back without ambiguity.
+pub fn decode_gvfs_id(id: &str) -> String {
     if let Some(rest) = id.strip_prefix("smb-share:") {
-        let mut server = "";
-        let mut share = "";
-        for part in rest.split(',') {
-            if let Some(v) = part.strip_prefix("server=") {
-                server = v;
+        let fields = parse_gvfs_fields(rest);
+        if let Some(server) = gvfs_field(&fields, "server") {
+            let mut uri = String::from("smb://");
+            if let Some(user) = gvfs_field(&fields, "user").or_else(|| gvfs_field(&fields, "username")) {
+                if let Some(domain) = gvfs_field(&fields, "domain") {
+                    uri.push_str(&encode_uri_part(domain));
+                    uri.push(';');
+                }
+                uri.push_str(&encode_uri_part(user));
+                uri.push('@');
             }
-            if let Some(v) = part.strip_prefix("share=") {
-                share = v;
+            uri.push_str(server);
+            if let Some(share) = gvfs_field(&fields, "share") {
+                uri.push('/');
+                uri.push_str(&encode_uri_part(share));
             }
+            return uri;
         }
-        if !server.is_empty() {
-            return format!("smb://{server}/{share}");
+    }
+    for (prefix, scheme) in [
+        ("sftp:", "sftp"),
+        ("ftp:", "ftp"),
+        ("dav:", "dav"),
+        ("davs:", "davs"),
+        ("nfs:", "nfs"),
+        ("afp:", "afp"),
+    ] {
+        let Some(rest) = id.strip_prefix(prefix) else {
+            continue;
+        };
+        let fields = parse_gvfs_fields(rest);
+        let Some(host) = gvfs_field(&fields, "host") else {
+            continue;
+        };
+        let mut uri = format!("{scheme}://");
+        if let Some(user) = gvfs_field(&fields, "user").or_else(|| gvfs_field(&fields, "username")) {
+            uri.push_str(&encode_uri_part(user));
+            uri.push('@');
         }
+        if host.contains(':') && !host.starts_with('[') {
+            uri.push('[');
+            uri.push_str(host);
+            uri.push(']');
+        } else {
+            uri.push_str(host);
+        }
+        if let Some(port) = gvfs_field(&fields, "port") {
+            uri.push(':');
+            uri.push_str(port);
+        }
+        uri.push('/');
+        if let Some(prefix_path) = gvfs_field(&fields, "prefix") {
+            uri.push_str(&encode_uri_path(prefix_path));
+        }
+        return uri;
     }
     id.to_string()
 }
@@ -432,6 +611,16 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
         }
         mounted_paths.insert(root.clone());
         let can_unmount = !is_system_path(&root) && (mount.can_unmount() || volume.is_some());
+        let can_eject = mount.can_eject()
+            || volume
+                .as_ref()
+                .map(|v| {
+                    v.can_eject()
+                        || v.drive()
+                            .map(|d| d.can_eject())
+                            .unwrap_or(false)
+                })
+                .unwrap_or(false);
         let class = classify_gio(volume.as_ref(), Some(&mount), Some(&root), unix_dev.as_deref());
         let detail = gio_detail(volume.as_ref(), Some(&root), unix_dev.as_deref(), class);
         out.push(Device {
@@ -447,6 +636,8 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
             class,
             detail,
             size_bytes: None,
+            can_eject,
+            encrypted: None,
         });
     }
 
@@ -495,6 +686,11 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
             tip.push_str(&format!("\n{}: {dev}", i18n::tr("device")));
         }
         let can_unmount = mount_path.as_ref().map(|p| !is_system_path(p)).unwrap_or(false);
+        let can_eject = volume.can_eject()
+            || volume
+                .drive()
+                .map(|d| d.can_eject())
+                .unwrap_or(false);
         let class = classify_gio(Some(&volume), mnt.as_ref(), mount_path.as_deref(), unix_dev.as_deref());
         let detail = gio_detail(Some(&volume), mount_path.as_deref(), unix_dev.as_deref(), class);
         out.push(Device {
@@ -510,10 +706,16 @@ fn gio_devices(mounted_paths: &mut HashSet<PathBuf>, gio_unix_devices: &mut Hash
             class,
             detail,
             size_bytes: None,
+            can_eject,
+            encrypted: None,
         });
     }
 
     out
+}
+
+fn valid_drive_path(path: &str) -> bool {
+    !path.is_empty() && path != "/"
 }
 
 fn block_to_device(block: &BlockDevice) -> Device {
@@ -562,10 +764,13 @@ fn block_to_device(block: &BlockDevice) -> Device {
         can_unmount,
         kind: DeviceKind::UDisks {
             object_path: block.object_path.clone(),
+            drive_path: valid_drive_path(&block.drive_path).then(|| block.drive_path.clone()),
         },
         class,
         detail,
         size_bytes: (block.size > 0).then_some(block.size),
+        can_eject: block.ejectable && valid_drive_path(&block.drive_path),
+        encrypted: None,
     }
 }
 
@@ -807,6 +1012,8 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
             class,
             detail,
             size_bytes: (sectors > 0).then_some(sectors.saturating_mul(512)),
+            can_eject: false,
+            encrypted: None,
         });
     }
 
@@ -851,6 +1058,8 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
             class: DeviceClass::Network,
             detail,
             size_bytes: None,
+            can_eject: false,
+            encrypted: None,
         });
     }
 
@@ -889,6 +1098,8 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
                 class,
                 detail: detail.to_string(),
                 size_bytes: None,
+                can_eject: false,
+                encrypted: None,
             });
         }
     }
@@ -934,6 +1145,8 @@ fn kernel_devices(known_devices: &HashSet<String>, known_mounts: &HashSet<PathBu
                 class: DeviceClass::Phone,
                 detail,
                 size_bytes: None,
+                can_eject: false,
+                encrypted: None,
             });
         }
     }
@@ -1064,7 +1277,8 @@ fn device_for_mount(mp: &Path) -> Option<String> {
 
 /// Combine GIO mounts/volumes with the latest UDisks2 block devices. Must be
 /// called on the main thread.
-pub fn list_devices(blocks: &[BlockDevice]) -> Vec<Device> {
+pub fn list_devices(snapshot: &UDisksSnapshot) -> Vec<Device> {
+    let blocks = snapshot.blocks.as_slice();
     let mut mounted_paths: HashSet<PathBuf> = HashSet::new();
     let mut gio_unix_devices: HashSet<String> = HashSet::new();
     let mut out = gio_devices(&mut mounted_paths, &mut gio_unix_devices);
@@ -1124,7 +1338,103 @@ pub fn list_devices(blocks: &[BlockDevice]) -> Vec<Device> {
         known_devices.insert(b.device.clone());
     }
     out.extend(kernel_devices(&known_devices, &mounted_paths));
+    attach_encryption(&mut out, &snapshot.encrypted);
     out
+}
+
+fn device_matches_cleartext(dev: &Device, enc: &EncryptedDevice) -> bool {
+    if let DeviceKind::UDisks { object_path, .. } = &dev.kind {
+        if *object_path == enc.cleartext_device {
+            return true;
+        }
+    }
+    if let Some(mp) = dev.mount_path.as_deref() {
+        if enc.cleartext_mount_points.iter().any(|p| p == mp) {
+            return true;
+        }
+    }
+    if let Some(node) = enc.cleartext_node.as_deref() {
+        let first = dev.detail.split(" · ").next().unwrap_or("");
+        if first == node {
+            return true;
+        }
+    }
+    false
+}
+
+fn encrypted_hint(enc: &EncryptedDevice) -> String {
+    if enc.hint_type.is_empty() {
+        i18n::tr("encrypted_volume").to_string()
+    } else {
+        enc.hint_type.clone()
+    }
+}
+
+fn locked_encrypted_to_device(enc: &EncryptedDevice) -> Device {
+    let hint = encrypted_hint(enc);
+    let optical = enc.device.starts_with("/dev/sr");
+    let class = if optical {
+        DeviceClass::Optical
+    } else if enc.removable || enc.ejectable {
+        DeviceClass::Removable
+    } else {
+        DeviceClass::Internal
+    };
+    let mut tip = format!(
+        "{}\n{}: {}",
+        i18n::tr("locked_help"),
+        i18n::tr("device"),
+        enc.device
+    );
+    if !enc.drive_model.is_empty() {
+        tip.push_str(&format!("\n{}", enc.drive_model));
+    }
+    let detail = format!("{} · {}", enc.device, hint);
+    Device {
+        label: format!("{} · {}", enc.label, i18n::locked_volume(&hint)),
+        tooltip: tip,
+        icon: gio::ThemedIcon::new("system-lock-screen-symbolic").upcast(),
+        mount_path: None,
+        can_unmount: false,
+        kind: DeviceKind::UDisksEncrypted {
+            object_path: enc.object_path.clone(),
+            drive_path: valid_drive_path(&enc.drive_path).then(|| enc.drive_path.clone()),
+        },
+        class,
+        detail,
+        size_bytes: (enc.size > 0).then_some(enc.size),
+        can_eject: enc.ejectable && valid_drive_path(&enc.drive_path),
+        encrypted: None,
+    }
+}
+
+/// Link encrypted cleartext filesystems to their backing Encrypted object and
+/// add rows for locked encrypted volumes.
+fn attach_encryption(devices: &mut Vec<Device>, encrypted: &[EncryptedDevice]) {
+    for enc in encrypted {
+        if enc.is_unlocked() {
+            let hint = encrypted_hint(enc);
+            for dev in devices.iter_mut() {
+                if device_matches_cleartext(dev, enc) {
+                    dev.encrypted = Some(EncryptedRef {
+                        object_path: enc.object_path.clone(),
+                        hint: hint.clone(),
+                        cleartext_object: enc.cleartext_device.clone(),
+                    });
+                    break;
+                }
+            }
+        } else if enc.is_locked()
+            && !devices.iter().any(|d| {
+                matches!(
+                    &d.kind,
+                    DeviceKind::UDisksEncrypted { object_path, .. } if *object_path == enc.object_path
+                )
+            })
+        {
+            devices.push(locked_encrypted_to_device(enc));
+        }
+    }
 }
 
 /// For a path inside a GVfs mount (`/run/user/<uid>/gvfs/<id>/...`) return
@@ -1208,9 +1518,50 @@ fn dict_get_u64(dict: &glib::Variant, key: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Parse a `GetManagedObjects` reply into block devices that have a
-/// filesystem and are worth showing in the sidebar.
-fn parse_managed_objects(reply: &glib::Variant) -> Vec<BlockDevice> {
+fn block_device_node(block: &glib::Variant) -> String {
+    let dev = dict_get_bytes(block, "Device");
+    if dev.is_empty() {
+        dict_get_bytes(block, "PreferredDevice")
+    } else {
+        dev
+    }
+}
+
+fn normalize_encryption_hint(encrypted_hint: &str, block_id_type: &str) -> String {
+    let hint = encrypted_hint.trim();
+    let lower = hint.to_ascii_lowercase();
+    if lower.contains("luks2") {
+        return "LUKS2".to_string();
+    }
+    if lower.contains("luks") {
+        return "LUKS".to_string();
+    }
+    if lower.contains("bitlocker") {
+        return "BitLocker".to_string();
+    }
+    if lower.contains("tcrypt") || lower.contains("truecrypt") || lower.contains("veracrypt") {
+        return "TCRYPT".to_string();
+    }
+    if !hint.is_empty() {
+        return hint.to_string();
+    }
+    let id = block_id_type.to_ascii_lowercase();
+    if id.contains("luks2") {
+        "LUKS2".to_string()
+    } else if id.contains("luks") {
+        "LUKS".to_string()
+    } else if id.contains("bitlocker") {
+        "BitLocker".to_string()
+    } else if id.contains("tcrypt") || id.contains("truecrypt") || id.contains("veracrypt") {
+        "TCRYPT".to_string()
+    } else {
+        String::new()
+    }
+}
+
+/// Parse a `GetManagedObjects` reply into filesystem block devices and
+/// encrypted (LUKS/BitLocker/…) volumes that are worth showing in the sidebar.
+fn parse_managed_objects(reply: &glib::Variant) -> UDisksSnapshot {
     let objects = if reply.type_().as_str().starts_with('(') {
         reply.child_value(0)
     } else {
@@ -1259,72 +1610,104 @@ fn parse_managed_objects(reply: &glib::Variant) -> Vec<BlockDevice> {
         }
     }
 
-    // Second pass: filesystems.
-    let mut out: Vec<BlockDevice> = Vec::new();
+    // Second pass: collect Block / Filesystem / Encrypted interfaces.
+    struct RawBlock {
+        block: glib::Variant,
+        fs: Option<glib::Variant>,
+    }
+    let mut raw_blocks: HashMap<String, RawBlock> = HashMap::new();
+    let mut raw_encrypted: Vec<(String, glib::Variant)> = Vec::new();
+
     for i in 0..n_obj {
         let entry = objects.child_value(i);
         let Some(obj_path) = entry.child_value(0).str().map(|s| s.to_string()) else {
             continue;
         };
-        let ifaces = entry.child_value(1);
-        let mut block_props: Option<glib::Variant> = None;
-        let mut fs_props: Option<glib::Variant> = None;
-        for j in 0..ifaces.n_children() {
-            let ientry = ifaces.child_value(j);
-            let name_v = ientry.child_value(0);
-            let name = name_v.str().unwrap_or("");
-            let props = ientry.child_value(1);
-            match name {
-                "org.freedesktop.UDisks2.Block" => block_props = Some(props),
-                "org.freedesktop.UDisks2.Filesystem" => fs_props = Some(props),
-                _ => {}
-            }
-        }
-        let (Some(block), Some(fs)) = (block_props, fs_props) else {
-            continue;
-        };
         if !obj_path.contains("/block_devices/") {
             continue;
         }
-        let usage = dict_get_string(&block, "IdUsage");
-        if usage != "filesystem" {
-            continue;
-        }
-        if dict_get_bool(&block, "HintIgnore") {
-            continue;
-        }
-        let hint_system = dict_get_bool(&block, "HintSystem");
-        let device = {
-            let dev = dict_get_bytes(&block, "Device");
-            if dev.is_empty() {
-                dict_get_bytes(&block, "PreferredDevice")
-            } else {
-                dev
+        let ifaces = entry.child_value(1);
+        let mut block_props: Option<glib::Variant> = None;
+        let mut fs_props: Option<glib::Variant> = None;
+        let mut enc_props: Option<glib::Variant> = None;
+        for j in 0..ifaces.n_children() {
+            let ientry = ifaces.child_value(j);
+            let name = ientry.child_value(0).str().unwrap_or("").to_string();
+            let props = ientry.child_value(1);
+            match name.as_str() {
+                "org.freedesktop.UDisks2.Block" => block_props = Some(props),
+                "org.freedesktop.UDisks2.Filesystem" => fs_props = Some(props),
+                "org.freedesktop.UDisks2.Encrypted" => enc_props = Some(props),
+                _ => {}
             }
+        }
+        if let Some(block) = block_props {
+            raw_blocks.insert(
+                obj_path.clone(),
+                RawBlock {
+                    block,
+                    fs: fs_props,
+                },
+            );
+        }
+        if let Some(enc) = enc_props {
+            raw_encrypted.push((obj_path, enc));
+        }
+    }
+
+    // Third pass: filesystem block devices.
+    let mut out: Vec<BlockDevice> = Vec::new();
+    // object path -> (device node, mount points, fs type) for resolving the
+    // cleartext device of an unlocked encrypted volume.
+    let mut nodes: HashMap<String, (String, Vec<PathBuf>, String)> = HashMap::new();
+    for (obj_path, raw) in &raw_blocks {
+        let block = &raw.block;
+        let device = block_device_node(block);
+        let fs_type = dict_get_string(block, "IdType");
+        let mut mount_points: Vec<PathBuf> = Vec::new();
+        if let Some(fs) = &raw.fs {
+            if let Some(mps) = dict_get(fs, "MountPoints") {
+                // aay
+                for k in 0..mps.n_children() {
+                    let raw_mp = variant_bytes(&mps.child_value(k));
+                    if !raw_mp.is_empty() {
+                        mount_points.push(PathBuf::from(raw_mp));
+                    }
+                }
+            }
+        }
+        nodes.insert(
+            obj_path.clone(),
+            (device.clone(), mount_points.clone(), fs_type.clone()),
+        );
+
+        let Some(fs) = &raw.fs else {
+            continue;
         };
-        if device.is_empty() {
+        let usage = dict_get_string(block, "IdUsage");
+        if usage != "filesystem" || dict_get_bool(block, "HintIgnore") || device.is_empty() {
             continue;
         }
-        let fs_label = dict_get_string(&block, "IdLabel");
-        let fs_type = dict_get_string(&block, "IdType");
-        let fs_uuid = dict_get_string(&block, "IdUUID");
-        let drive_path = dict_get_string(&block, "Drive");
+        let hint_system = dict_get_bool(block, "HintSystem");
+        let fs_label = dict_get_string(block, "IdLabel");
+        let fs_uuid = dict_get_string(block, "IdUUID");
+        let drive_path = dict_get_string(block, "Drive");
         let drive = drives.get(&drive_path);
         let removable = drive.map(|d| d.removable || d.ejectable).unwrap_or(false);
         let ejectable = drive.map(|d| d.ejectable).unwrap_or(false);
         let drive_model = drive.map(|d| d.model.clone()).unwrap_or_default();
-
-        let mut mount_points: Vec<PathBuf> = Vec::new();
-        if let Some(mps) = dict_get(&fs, "MountPoints") {
-            // aay
-            for k in 0..mps.n_children() {
-                let raw = variant_bytes(&mps.child_value(k));
-                if !raw.is_empty() {
-                    mount_points.push(PathBuf::from(raw));
-                }
-            }
+        let mut size = dict_get_u64(fs, "Size");
+        if size == 0 {
+            size = dict_get_u64(block, "Size");
         }
-        let size = dict_get_u64(&fs, "Size");
+        let crypto_backing = {
+            let s = dict_get_string(block, "CryptoBackingDevice");
+            if s.is_empty() || s == "/" {
+                None
+            } else {
+                Some(s)
+            }
+        };
         let short_dev = device.rsplit('/').next().unwrap_or(&device).to_string();
         let short_uuid: String = fs_uuid.chars().take(8).collect();
         let label = if !fs_label.is_empty() {
@@ -1337,7 +1720,7 @@ fn parse_managed_objects(reply: &glib::Variant) -> Vec<BlockDevice> {
             short_dev
         };
         out.push(BlockDevice {
-            object_path: obj_path,
+            object_path: obj_path.clone(),
             device,
             label,
             drive_model,
@@ -1347,6 +1730,88 @@ fn parse_managed_objects(reply: &glib::Variant) -> Vec<BlockDevice> {
             removable,
             ejectable,
             hint_system,
+            drive_path,
+            crypto_backing,
+        });
+    }
+
+    // Fourth pass: encrypted (LUKS/…) volumes.
+    let mut encrypted: Vec<EncryptedDevice> = Vec::new();
+    for (obj_path, enc) in raw_encrypted {
+        let Some(raw) = raw_blocks.get(&obj_path) else {
+            continue;
+        };
+        let block = &raw.block;
+        if dict_get_bool(block, "HintIgnore") {
+            continue;
+        }
+        let device = block_device_node(block);
+        if device.is_empty() {
+            continue;
+        }
+        let drive_path = dict_get_string(block, "Drive");
+        let drive = drives.get(&drive_path);
+        let removable = drive.map(|d| d.removable || d.ejectable).unwrap_or(false);
+        let ejectable = drive.map(|d| d.ejectable).unwrap_or(false);
+        let drive_model = drive.map(|d| d.model.clone()).unwrap_or_default();
+        let id_label = dict_get_string(block, "IdLabel");
+        let id_type = dict_get_string(block, "IdType");
+        let short_dev = device.rsplit('/').next().unwrap_or(&device).to_string();
+        let label = if !id_label.is_empty() {
+            id_label
+        } else if !drive_model.is_empty() {
+            format!("{} ({short_dev})", drive_model)
+        } else {
+            short_dev
+        };
+        let hint_type = normalize_encryption_hint(
+            &dict_get_string(&enc, "HintEncryptionType"),
+            &id_type,
+        );
+        let mut cleartext_device = dict_get_string(&enc, "CleartextDevice");
+        if cleartext_device == "/" {
+            cleartext_device.clear();
+        }
+        let mut cleartext_node = None;
+        let mut cleartext_mount_points = Vec::new();
+        let mut cleartext_fs_type = String::new();
+        if !cleartext_device.is_empty() {
+            if let Some((node, mps, fs)) = nodes.get(&cleartext_device) {
+                if !node.is_empty() {
+                    cleartext_node = Some(node.clone());
+                }
+                cleartext_mount_points = mps.clone();
+                cleartext_fs_type = fs.clone();
+            }
+        }
+        let mut size = dict_get_u64(block, "Size");
+        if size == 0 {
+            if let Some((_, _, _)) = nodes.get(&cleartext_device) {
+                // The backing block normally carries Size; fall back to the
+                // cleartext filesystem if a synthetic reply omits it.
+                if let Some(raw_fs) = raw_blocks
+                    .get(&cleartext_device)
+                    .and_then(|b| b.fs.as_ref())
+                {
+                    size = dict_get_u64(raw_fs, "Size");
+                }
+            }
+        }
+        encrypted.push(EncryptedDevice {
+            object_path: obj_path,
+            device,
+            label,
+            drive_model,
+            drive_path,
+            size,
+            hint_type,
+            cleartext_device,
+            cleartext_node,
+            cleartext_mount_points,
+            cleartext_fs_type,
+            removable,
+            ejectable,
+            hint_system: dict_get_bool(block, "HintSystem"),
         });
     }
 
@@ -1356,13 +1821,17 @@ fn parse_managed_objects(reply: &glib::Variant) -> Vec<BlockDevice> {
         let bm = b.mount_points.is_empty();
         am.cmp(&bm).then_with(|| a.device.cmp(&b.device))
     });
-    out
+    encrypted.sort_by(|a, b| a.device.cmp(&b.device));
+    UDisksSnapshot {
+        blocks: out,
+        encrypted,
+    }
 }
 
 /// Query UDisks2 on the system bus. Blocks on D-Bus; call from a worker thread.
-pub fn fetch_udisks_blocks() -> Vec<BlockDevice> {
+pub fn fetch_udisks_snapshot() -> UDisksSnapshot {
     let Ok(conn) = gio::bus_get_sync(gio::BusType::System, None::<&gio::Cancellable>) else {
-        return Vec::new();
+        return UDisksSnapshot::default();
     };
     let Ok(reply) = conn.call_sync(
         Some("org.freedesktop.UDisks2"),
@@ -1375,7 +1844,7 @@ pub fn fetch_udisks_blocks() -> Vec<BlockDevice> {
         1200,
         None::<&gio::Cancellable>,
     ) else {
-        return Vec::new();
+        return UDisksSnapshot::default();
     };
     parse_managed_objects(&reply)
 }
@@ -1432,7 +1901,7 @@ pub fn watch_udisks(app: Weak<AppState>) -> Vec<gio::SignalSubscription> {
 // Mount / unmount / activate
 // ---------------------------------------------------------------------------
 
-fn plain_error(e: &glib::Error) -> String {
+pub fn plain_error(e: &glib::Error) -> String {
     let msg = e.message();
     // GDBus errors look like "GDBus.Error:org.freedesktop.UDisks2.Error.Failed: ...".
     // Strip only the D-Bus error name so the useful explanation (which may
@@ -1449,8 +1918,10 @@ fn reply_string(reply: &glib::Variant) -> Option<String> {
     if let Some(s) = reply.str() {
         return Some(s.to_string());
     }
-    let v = reply.child_value(0);
-    v.str().map(|s| s.to_string())
+    if reply.n_children() == 0 {
+        return None;
+    }
+    reply.child_value(0).str().map(|s| s.to_string())
 }
 
 /// Left click on a device row: open it when mounted, otherwise mount it first.
@@ -1502,9 +1973,12 @@ pub fn mount_device(app: &Rc<AppState>, dev: &Device) {
                 },
             );
         }
-        DeviceKind::UDisks { object_path } => {
+        DeviceKind::UDisks { object_path, .. } => {
             app.toast(&i18n::mounting(&dev.label));
             udisks_call(app, object_path, "Mount", &dev.label, true, None);
+        }
+        DeviceKind::UDisksEncrypted { object_path, .. } => {
+            prompt_unlock(app, dev, object_path);
         }
         DeviceKind::Kernel { device } => {
             if device.starts_with("usb:") {
@@ -1562,15 +2036,456 @@ pub fn unmount_device(app: &Rc<AppState>, dev: &Device) {
                 );
             }
         }
-        DeviceKind::UDisks { object_path } => {
+        DeviceKind::UDisks { object_path, .. } => {
             udisks_call(app, object_path, "Unmount", &dev.label, false, mount_path);
         }
+        DeviceKind::UDisksEncrypted { .. } => {}
         DeviceKind::Kernel { .. } => {
             if let Some(p) = &mount_path {
                 kernel_unmount(app, p);
             }
         }
     }
+}
+
+/// Prompt for a LUKS passphrase and unlock the encrypted device.
+fn prompt_unlock(app: &Rc<AppState>, dev: &Device, object_path: &str) {
+    let weak = Rc::downgrade(app);
+    let label = dev.label.clone();
+    let object_path = object_path.to_string();
+    let heading = i18n::tr("unlock_title");
+    let body = i18n::unlock_prompt(&label);
+    let ok_label = i18n::tr("unlock");
+    crate::dialogs::prompt_passphrase(&app.window, heading, &body, ok_label, move |passphrase| {
+        let Some(app) = weak.upgrade() else { return };
+        unlock_device(&app, &object_path, &passphrase, &label);
+    });
+}
+
+/// Call `org.freedesktop.UDisks2.Encrypted.Unlock(passphrase, options)`.
+fn unlock_device(app: &Rc<AppState>, object_path: &str, passphrase: &str, label: &str) {
+    app.toast(&i18n::unlocking(label));
+    let weak = Rc::downgrade(app);
+    let object_path = object_path.to_string();
+    let label = label.to_string();
+    let pass = passphrase.to_string();
+    gio::bus_get(
+        gio::BusType::System,
+        None::<&gio::Cancellable>,
+        move |res| {
+            let Some(app) = weak.upgrade() else { return };
+            let conn = match res {
+                Ok(c) => c,
+                Err(e) => {
+                    app.toast(&format!(
+                        "{}: {}",
+                        i18n::tr("unlocking_failed"),
+                        plain_error(&e)
+                    ));
+                    return;
+                }
+            };
+            let dict = HashMap::<String, glib::Variant>::new().to_variant();
+            let pass_v = pass.to_variant();
+            drop(pass);
+            let params = glib::Variant::tuple_from_iter([&pass_v, &dict]);
+            let weak2 = Rc::downgrade(&app);
+            let label2 = label.clone();
+            conn.call(
+                Some("org.freedesktop.UDisks2"),
+                &object_path,
+                "org.freedesktop.UDisks2.Encrypted",
+                "Unlock",
+                Some(&params),
+                None,
+                gio::DBusCallFlags::NONE,
+                120_000,
+                None::<&gio::Cancellable>,
+                move |res| {
+                    let Some(app) = weak2.upgrade() else { return };
+                    match res {
+                        Ok(reply) => {
+                            app.sidebar.rebuild();
+                            app.toast(&i18n::unlocked(&label2));
+                            let Some(cleartext) = reply_string(&reply) else { return };
+                            if !cleartext.starts_with("/org/freedesktop/UDisks2/block_devices/") {
+                                return;
+                            }
+                            let weak3 = Rc::downgrade(&app);
+                            glib::timeout_add_local_once(
+                                std::time::Duration::from_millis(250),
+                                move || {
+                                    if let Some(app) = weak3.upgrade() {
+                                        mount_after_unlock(&app, &cleartext);
+                                    }
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            app.toast(&format!(
+                                "{}: {}",
+                                i18n::tr("unlocking_failed"),
+                                plain_error(&e)
+                            ));
+                            app.sidebar.rebuild();
+                        }
+                    }
+                },
+            );
+        },
+    );
+}
+
+/// After a LUKS unlock, look up the mount path of the cleartext device once
+/// the sidebar has refreshed its UDisks2/GIO snapshot and navigate to it.
+fn schedule_navigate_to_unlocked_mount(app: &Rc<AppState>, object_path: &str) {
+    let weak = Rc::downgrade(app);
+    let object_path = object_path.to_string();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+        let Some(app) = weak.upgrade() else { return };
+        app.sidebar.rebuild();
+        let path = app.sidebar.device_list().into_iter().find_map(|d| {
+            let matches = matches!(
+                &d.kind,
+                DeviceKind::UDisks { object_path: p, .. } if *p == object_path
+            ) || d
+                .encrypted
+                .as_ref()
+                .map(|e| e.cleartext_object == object_path)
+                .unwrap_or(false);
+            matches.then_some(d.mount_path).flatten()
+        });
+        if let Some(path) = path {
+            app.navigate_active(Location::Local(path));
+        }
+    });
+}
+
+/// Mount the freshly unlocked cleartext filesystem. If a volume monitor has
+/// already auto-mounted it, navigate to that existing mount instead.
+fn mount_after_unlock(app: &Rc<AppState>, object_path: &str) {
+    let weak = Rc::downgrade(app);
+    let object_path = object_path.to_string();
+    gio::bus_get(
+        gio::BusType::System,
+        None::<&gio::Cancellable>,
+        move |res| {
+            let Some(app) = weak.upgrade() else { return };
+            let conn = match res {
+                Ok(c) => c,
+                Err(e) => {
+                    app.toast(&format!(
+                        "{}: {}",
+                        i18n::tr("mount_failed"),
+                        plain_error(&e)
+                    ));
+                    return;
+                }
+            };
+            let dict = HashMap::<String, glib::Variant>::new().to_variant();
+            let params = glib::Variant::tuple_from_iter([&dict]);
+            let weak2 = Rc::downgrade(&app);
+            let object_path2 = object_path.clone();
+            conn.call(
+                Some("org.freedesktop.UDisks2"),
+                &object_path,
+                "org.freedesktop.UDisks2.Filesystem",
+                "Mount",
+                Some(&params),
+                None,
+                gio::DBusCallFlags::NONE,
+                120_000,
+                None::<&gio::Cancellable>,
+                move |res| {
+                    let Some(app) = weak2.upgrade() else { return };
+                    match res {
+                        Ok(reply) => {
+                            app.sidebar.rebuild();
+                            let path = reply_string(&reply)
+                                .filter(|p| Path::new(p).is_dir())
+                                .map(PathBuf::from);
+                            if let Some(path) = path {
+                                app.navigate_active(Location::Local(path));
+                            } else {
+                                schedule_navigate_to_unlocked_mount(&app, &object_path2);
+                            }
+                        }
+                        Err(e) => {
+                            let msg = plain_error(&e);
+                            app.sidebar.rebuild();
+                            if msg.to_ascii_lowercase().contains("already mounted") {
+                                schedule_navigate_to_unlocked_mount(&app, &object_path2);
+                            } else {
+                                app.toast(&format!(
+                                    "{}: {}",
+                                    i18n::tr("mount_failed"),
+                                    msg
+                                ));
+                            }
+                        }
+                    }
+                },
+            );
+        },
+    );
+}
+
+/// Lock the backing encrypted device again after the cleartext filesystem was
+/// unmounted.
+pub fn lock_device(app: &Rc<AppState>, dev: &Device) {
+    let Some(enc) = dev.encrypted.clone() else { return };
+    if dev.is_mounted() {
+        app.toast(i18n::tr("unmount_before_lock"));
+        return;
+    }
+    let label = dev.label.clone();
+    app.toast(&i18n::locking(&label));
+    let weak = Rc::downgrade(app);
+    gio::bus_get(
+        gio::BusType::System,
+        None::<&gio::Cancellable>,
+        move |res| {
+            let Some(app) = weak.upgrade() else { return };
+            let conn = match res {
+                Ok(c) => c,
+                Err(e) => {
+                    app.toast(&format!(
+                        "{}: {}",
+                        i18n::tr("locking_failed"),
+                        plain_error(&e)
+                    ));
+                    return;
+                }
+            };
+            let dict = HashMap::<String, glib::Variant>::new().to_variant();
+            let params = glib::Variant::tuple_from_iter([&dict]);
+            let weak2 = Rc::downgrade(&app);
+            let label2 = label.clone();
+            let enc_path = enc.object_path.clone();
+            conn.call(
+                Some("org.freedesktop.UDisks2"),
+                &enc_path,
+                "org.freedesktop.UDisks2.Encrypted",
+                "Lock",
+                Some(&params),
+                None,
+                gio::DBusCallFlags::NONE,
+                120_000,
+                None::<&gio::Cancellable>,
+                move |res| {
+                    let Some(app) = weak2.upgrade() else { return };
+                    match res {
+                        Ok(_) => {
+                            app.sidebar.rebuild();
+                            app.toast(&i18n::locked_device(&label2));
+                        }
+                        Err(e) => {
+                            app.toast(&format!(
+                                "{}: {}",
+                                i18n::tr("locking_failed"),
+                                plain_error(&e)
+                            ));
+                            app.sidebar.rebuild();
+                        }
+                    }
+                },
+            );
+        },
+    );
+}
+
+/// Safely eject removable media (unmounting first when needed).
+pub fn eject_device(app: &Rc<AppState>, dev: &Device) {
+    if !dev.can_eject {
+        return;
+    }
+    app.toast(i18n::tr("ejecting"));
+    let mount_path = dev.mount_path.clone();
+    match &dev.kind {
+        DeviceKind::Gio { volume, mount } => {
+            let weak = Rc::downgrade(app);
+            let done = move |res: Result<(), glib::Error>| {
+                let Some(app) = weak.upgrade() else { return };
+                match res {
+                    Ok(()) => {
+                        if let Some(root) = &mount_path {
+                            app.leave_unmounted_mount(root);
+                        }
+                        app.sidebar.rebuild();
+                        app.toast(i18n::tr("ejected_toast"));
+                    }
+                    Err(e) => {
+                        app.toast(&format!(
+                            "{}: {}",
+                            i18n::tr("eject_failed"),
+                            plain_error(&e)
+                        ));
+                        app.sidebar.rebuild();
+                    }
+                }
+            };
+            let op = gtk::MountOperation::new(Some(&app.window));
+            let mount_can_eject = mount.as_ref().map(|m| m.can_eject()).unwrap_or(false);
+            if let Some(m) = mount.as_ref().filter(|_| mount_can_eject) {
+                m.eject_with_operation(
+                    gio::MountUnmountFlags::NONE,
+                    Some(&op),
+                    None::<&gio::Cancellable>,
+                    done,
+                );
+            } else if let Some(v) = volume {
+                v.eject_with_operation(
+                    gio::MountUnmountFlags::NONE,
+                    Some(&op),
+                    None::<&gio::Cancellable>,
+                    done,
+                );
+            } else if let Some(m) = mount {
+                m.eject_with_operation(
+                    gio::MountUnmountFlags::NONE,
+                    Some(&op),
+                    None::<&gio::Cancellable>,
+                    done,
+                );
+            }
+        }
+        DeviceKind::UDisks {
+            object_path,
+            drive_path: Some(drive),
+        } => {
+            let label = dev.label.clone();
+            if dev.is_mounted() {
+                // Unmount first, then eject the drive/media.
+                let weak = Rc::downgrade(app);
+                let drive = drive.clone();
+                let block_path = object_path.clone();
+                let label2 = label.clone();
+                let mount_path = mount_path.clone();
+                gio::bus_get(
+                    gio::BusType::System,
+                    None::<&gio::Cancellable>,
+                    move |res| {
+                        let Some(app) = weak.upgrade() else { return };
+                        let conn = match res {
+                            Ok(c) => c,
+                            Err(e) => {
+                                app.toast(&format!(
+                                    "{}: {}",
+                                    i18n::tr("eject_failed"),
+                                    plain_error(&e)
+                                ));
+                                return;
+                            }
+                        };
+                        let dict = HashMap::<String, glib::Variant>::new().to_variant();
+                        let params = glib::Variant::tuple_from_iter([&dict]);
+                        let weak2 = Rc::downgrade(&app);
+                        let drive2 = drive.clone();
+                        let label3 = label2.clone();
+                        let mount_path2 = mount_path.clone();
+                        let block_path = block_path.clone();
+                        conn.call(
+                            Some("org.freedesktop.UDisks2"),
+                            &block_path,
+                            "org.freedesktop.UDisks2.Filesystem",
+                            "Unmount",
+                            Some(&params),
+                            None,
+                            gio::DBusCallFlags::NONE,
+                            120_000,
+                            None::<&gio::Cancellable>,
+                            move |res| {
+                                let Some(app) = weak2.upgrade() else { return };
+                                match res {
+                                    Ok(_) => {
+                                        if let Some(root) = &mount_path2 {
+                                            app.leave_unmounted_mount(root);
+                                        }
+                                        app.sidebar.rebuild();
+                                        udisks_drive_eject(&app, &drive2, &label3);
+                                    }
+                                    Err(e) => {
+                                        app.toast(&format!(
+                                            "{}: {}",
+                                            i18n::tr("eject_failed"),
+                                            plain_error(&e)
+                                        ));
+                                        app.sidebar.rebuild();
+                                    }
+                                }
+                            },
+                        );
+                    },
+                );
+            } else {
+                udisks_drive_eject(app, drive, &label);
+            }
+        }
+        DeviceKind::UDisksEncrypted {
+            drive_path: Some(drive),
+            ..
+        } => {
+            udisks_drive_eject(app, drive, &dev.label);
+        }
+        _ => {}
+    }
+}
+
+fn udisks_drive_eject(app: &Rc<AppState>, drive_path: &str, label: &str) {
+    let weak = Rc::downgrade(app);
+    let drive_path = drive_path.to_string();
+    let label = label.to_string();
+    gio::bus_get(
+        gio::BusType::System,
+        None::<&gio::Cancellable>,
+        move |res| {
+            let Some(app) = weak.upgrade() else { return };
+            let conn = match res {
+                Ok(c) => c,
+                Err(e) => {
+                    app.toast(&format!(
+                        "{}: {}",
+                        i18n::tr("eject_failed"),
+                        plain_error(&e)
+                    ));
+                    return;
+                }
+            };
+            let dict = HashMap::<String, glib::Variant>::new().to_variant();
+            let params = glib::Variant::tuple_from_iter([&dict]);
+            let weak2 = Rc::downgrade(&app);
+            let label2 = label.clone();
+            conn.call(
+                Some("org.freedesktop.UDisks2"),
+                &drive_path,
+                "org.freedesktop.UDisks2.Drive",
+                "Eject",
+                Some(&params),
+                None,
+                gio::DBusCallFlags::NONE,
+                120_000,
+                None::<&gio::Cancellable>,
+                move |res| {
+                    let Some(app) = weak2.upgrade() else { return };
+                    match res {
+                        Ok(_) => {
+                            app.sidebar.rebuild();
+                            app.toast(i18n::tr("ejected_toast"));
+                        }
+                        Err(e) => {
+                            app.toast(&format!(
+                                "{}: {}",
+                                i18n::tr("eject_failed"),
+                                plain_error(&e)
+                            ));
+                            app.sidebar.rebuild();
+                        }
+                    }
+                    let _ = &label2;
+                },
+            );
+        },
+    );
 }
 
 /// Call `Mount`/`Unmount` on `org.freedesktop.UDisks2.Filesystem`.
@@ -1662,13 +2577,24 @@ pub fn show_device_menu(
     y: f64,
 ) {
     let menu = gio::Menu::new();
-    if dev.is_mounted() {
+    if dev.is_locked_encrypted() {
+        menu.append(Some(i18n::tr("unlock")), Some("dev.unlock"));
+    } else if dev.is_mounted() {
         menu.append(Some(i18n::tr("open_device")), Some("dev.open"));
         if dev.can_unmount {
             menu.append(Some(i18n::tr("unmount")), Some("dev.unmount"));
         }
+        if dev.can_lock_encrypted() && dev.can_unmount {
+            menu.append(Some(i18n::tr("lock")), Some("dev.lock"));
+        }
     } else {
         menu.append(Some(i18n::tr("mount")), Some("dev.mount"));
+        if dev.can_lock_encrypted() {
+            menu.append(Some(i18n::tr("lock")), Some("dev.lock"));
+        }
+    }
+    if dev.can_eject {
+        menu.append(Some(i18n::tr("eject")), Some("dev.eject"));
     }
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
     popover.set_has_arrow(false);
@@ -1706,6 +2632,41 @@ pub fn show_device_menu(
         action.connect_activate(move |_, _| {
             if let Some(a) = weak.upgrade() {
                 unmount_device(&a, &dev);
+            }
+        });
+        group.add_action(&action);
+    }
+    {
+        let action = gio::SimpleAction::new("unlock", None);
+        let weak = app.clone();
+        let dev = dev.clone();
+        action.connect_activate(move |_, _| {
+            if let Some(a) = weak.upgrade() {
+                if let DeviceKind::UDisksEncrypted { object_path, .. } = &dev.kind {
+                    prompt_unlock(&a, &dev, object_path);
+                }
+            }
+        });
+        group.add_action(&action);
+    }
+    {
+        let action = gio::SimpleAction::new("lock", None);
+        let weak = app.clone();
+        let dev = dev.clone();
+        action.connect_activate(move |_, _| {
+            if let Some(a) = weak.upgrade() {
+                lock_device(&a, &dev);
+            }
+        });
+        group.add_action(&action);
+    }
+    {
+        let action = gio::SimpleAction::new("eject", None);
+        let weak = app.clone();
+        let dev = dev.clone();
+        action.connect_activate(move |_, _| {
+            if let Some(a) = weak.upgrade() {
+                eject_device(&a, &dev);
             }
         });
         group.add_action(&action);
@@ -1801,7 +2762,8 @@ mod tests {
         objects.insert(format!("{}/drives/INT", "/org/freedesktop/UDisks2"), int_ifaces);
 
         let reply = glib::Variant::tuple_from_iter([objects.to_variant()]);
-        let blocks = parse_managed_objects(&reply);
+        let snapshot = parse_managed_objects(&reply);
+        let blocks = snapshot.blocks;
         assert_eq!(blocks.len(), 2);
         // Mounted first.
         assert_eq!(blocks[0].device, "/dev/sdb1");
@@ -1857,6 +2819,235 @@ mod tests {
             "smb://nas/media"
         );
         assert_eq!(decode_gvfs_id("mtp:host=phone"), "mtp:host=phone");
+        assert_eq!(
+            decode_gvfs_id("smb-share:server=nas,share=Media,user=ali,domain=CORP"),
+            "smb://CORP;ali@nas/Media"
+        );
+        assert_eq!(
+            decode_gvfs_id("sftp:host=nas,user=ali,port=2222,prefix=%2Fhome%2Fali"),
+            "sftp://ali@nas:2222/home/ali"
+        );
+        assert_eq!(
+            decode_gvfs_id(
+                "smb-share:server=nas,share=My%20Share,user=a%40b,domain=My%20Domain"
+            ),
+            "smb://My%20Domain;a%40b@nas/My%20Share"
+        );
+        assert_eq!(
+            decode_gvfs_id(
+                "davs:host=cloud.example,ssl=true,user=ali,prefix=%2Fremote.php%2Fdav%2FMy%20Files"
+            ),
+            "davs://ali@cloud.example/remote.php/dav/My%20Files"
+        );
+    }
+
+    #[test]
+    fn udisks_dbus_signatures_and_reply_parsing_are_correct() {
+        let dict = HashMap::<String, glib::Variant>::new().to_variant();
+        let pass = "test-pass".to_variant();
+        let unlock = glib::Variant::tuple_from_iter([&pass, &dict]);
+        assert_eq!(unlock.type_().as_str(), "(sa{sv})");
+        let no_args = glib::Variant::tuple_from_iter([&dict]);
+        assert_eq!(no_args.type_().as_str(), "(a{sv})");
+
+        let obj: glib::Variant = "/org/freedesktop/UDisks2/block_devices/dm_2d0"
+            .to_variant();
+        let tuple = glib::Variant::tuple_from_iter([&obj]);
+        assert_eq!(
+            reply_string(&tuple).as_deref(),
+            Some("/org/freedesktop/UDisks2/block_devices/dm_2d0")
+        );
+        let mount_reply = glib::Variant::tuple_from_iter([&"/run/media/user/Vault".to_variant()]);
+        assert_eq!(
+            reply_string(&mount_reply).as_deref(),
+            Some("/run/media/user/Vault")
+        );
+        let empty = glib::Variant::tuple_from_iter(std::iter::empty::<&glib::Variant>());
+        assert_eq!(reply_string(&empty), None);
+    }
+
+    #[test]
+    fn parses_locked_luks_and_creates_locked_device_row() {
+        let mut block = HashMap::<String, glib::Variant>::new();
+        block.insert("Device".into(), b"/dev/sdb1".to_vec().to_variant());
+        block.insert("IdUsage".into(), "crypto".to_variant());
+        block.insert("IdType".into(), "crypto_LUKS".to_variant());
+        block.insert("Drive".into(), "/org/freedesktop/UDisks2/drives/USB".to_variant());
+        block.insert("Size".into(), 4096u64.to_variant());
+        let mut enc = HashMap::<String, glib::Variant>::new();
+        enc.insert("CleartextDevice".into(), "/".to_variant());
+        enc.insert("HintEncryptionType".into(), "".to_variant());
+        let mut block_dev = HashMap::new();
+        block_dev.insert("org.freedesktop.UDisks2.Block".to_string(), block);
+        block_dev.insert("org.freedesktop.UDisks2.Encrypted".to_string(), enc);
+
+        let mut drive = HashMap::<String, glib::Variant>::new();
+        drive.insert("Model".into(), "USB Key".to_variant());
+        drive.insert("Removable".into(), true.to_variant());
+        drive.insert("Ejectable".into(), true.to_variant());
+        let mut usb = HashMap::new();
+        usb.insert("org.freedesktop.UDisks2.Drive".to_string(), drive);
+
+        let mut objects: HashMap<String, HashMap<String, HashMap<String, glib::Variant>>> =
+            HashMap::new();
+        objects.insert("/org/freedesktop/UDisks2/block_devices/sdb1".into(), block_dev);
+        objects.insert("/org/freedesktop/UDisks2/drives/USB".into(), usb);
+        let reply = glib::Variant::tuple_from_iter([objects.to_variant()]);
+        let snapshot = parse_managed_objects(&reply);
+        assert!(snapshot.blocks.is_empty());
+        assert_eq!(snapshot.encrypted.len(), 1);
+        let e = &snapshot.encrypted[0];
+        assert!(e.is_locked());
+        assert_eq!(e.hint_type, "LUKS");
+        assert_eq!(e.label, "USB Key (sdb1)");
+        assert_eq!(e.drive_model, "USB Key");
+        assert_eq!(e.size, 4096);
+        assert!(e.removable && e.ejectable);
+        assert_eq!(e.cleartext_device, "");
+
+        let mut devices: Vec<Device> = Vec::new();
+        attach_encryption(&mut devices, &snapshot.encrypted);
+        assert_eq!(devices.len(), 1);
+        let locked = &devices[0];
+        assert!(locked.is_locked_encrypted());
+        assert!(locked.encrypted.is_none());
+        assert_eq!(locked.class, DeviceClass::Removable);
+        assert!(locked.label.contains("LUKS"));
+        assert!(locked.mount_path.is_none());
+        assert!(locked.can_eject);
+        assert_eq!(locked.unmounted_size(), Some(4096));
+    }
+
+    #[test]
+    fn parses_unlocked_luks_and_links_cleartext_device_for_locking() {
+        let mut backing_block = HashMap::<String, glib::Variant>::new();
+        backing_block.insert("Device".into(), b"/dev/sdb2".to_vec().to_variant());
+        backing_block.insert("IdUsage".into(), "crypto".to_variant());
+        backing_block.insert("IdType".into(), "crypto_LUKS".to_variant());
+        backing_block.insert("Drive".into(), "/org/freedesktop/UDisks2/drives/USB".to_variant());
+        backing_block.insert("Size".into(), 8192u64.to_variant());
+        let mut enc = HashMap::<String, glib::Variant>::new();
+        enc.insert(
+            "CleartextDevice".into(),
+            "/org/freedesktop/UDisks2/block_devices/dm_2d0".to_variant(),
+        );
+        enc.insert("HintEncryptionType".into(), "LUKS2".to_variant());
+        let mut backing_ifaces = HashMap::new();
+        backing_ifaces.insert("org.freedesktop.UDisks2.Block".to_string(), backing_block);
+        backing_ifaces.insert("org.freedesktop.UDisks2.Encrypted".to_string(), enc);
+
+        let mut clear_block = HashMap::<String, glib::Variant>::new();
+        clear_block.insert("Device".into(), b"/dev/dm-0".to_vec().to_variant());
+        clear_block.insert("IdUsage".into(), "filesystem".to_variant());
+        clear_block.insert("IdType".into(), "ext4".to_variant());
+        clear_block.insert("IdLabel".into(), "Vault".to_variant());
+        clear_block.insert("Drive".into(), "/org/freedesktop/UDisks2/drives/USB".to_variant());
+        clear_block.insert(
+            "CryptoBackingDevice".into(),
+            "/org/freedesktop/UDisks2/block_devices/sdb2".to_variant(),
+        );
+        let mut clear_fs = HashMap::<String, glib::Variant>::new();
+        let mps: Vec<Vec<u8>> = vec![b"/run/media/user/Vault".to_vec()];
+        clear_fs.insert("MountPoints".into(), mps.to_variant());
+        clear_fs.insert("Size".into(), 8192u64.to_variant());
+        let mut clear_ifaces = HashMap::new();
+        clear_ifaces.insert("org.freedesktop.UDisks2.Block".to_string(), clear_block);
+        clear_ifaces.insert("org.freedesktop.UDisks2.Filesystem".to_string(), clear_fs);
+
+        let mut drive = HashMap::<String, glib::Variant>::new();
+        drive.insert("Model".into(), "USB Disk".to_variant());
+        drive.insert("Removable".into(), true.to_variant());
+        drive.insert("Ejectable".into(), true.to_variant());
+        let mut usb = HashMap::new();
+        usb.insert("org.freedesktop.UDisks2.Drive".to_string(), drive);
+
+        let mut objects: HashMap<String, HashMap<String, HashMap<String, glib::Variant>>> =
+            HashMap::new();
+        objects.insert("/org/freedesktop/UDisks2/block_devices/sdb2".into(), backing_ifaces);
+        objects.insert(
+            "/org/freedesktop/UDisks2/block_devices/dm_2d0".into(),
+            clear_ifaces,
+        );
+        objects.insert("/org/freedesktop/UDisks2/drives/USB".into(), usb);
+        let reply = glib::Variant::tuple_from_iter([objects.to_variant()]);
+        let snapshot = parse_managed_objects(&reply);
+        assert_eq!(snapshot.blocks.len(), 1);
+        assert_eq!(snapshot.blocks[0].device, "/dev/dm-0");
+        assert_eq!(snapshot.blocks[0].crypto_backing.as_deref(), Some("/org/freedesktop/UDisks2/block_devices/sdb2"));
+        assert_eq!(snapshot.encrypted.len(), 1);
+        let e = &snapshot.encrypted[0];
+        assert!(e.is_unlocked());
+        assert_eq!(e.hint_type, "LUKS2");
+        assert_eq!(e.cleartext_node.as_deref(), Some("/dev/dm-0"));
+        assert_eq!(e.cleartext_mount_points, vec![PathBuf::from("/run/media/user/Vault")]);
+
+        let mut devices = vec![Device {
+            label: "Vault".into(),
+            tooltip: String::new(),
+            icon: gio::ThemedIcon::new("drive-removable-media-symbolic").upcast(),
+            mount_path: Some(PathBuf::from("/run/media/user/Vault")),
+            can_unmount: true,
+            kind: DeviceKind::UDisks {
+                object_path: "/org/freedesktop/UDisks2/block_devices/dm_2d0".into(),
+                drive_path: Some("/org/freedesktop/UDisks2/drives/USB".into()),
+            },
+            class: DeviceClass::Removable,
+            detail: "/dev/dm-0".into(),
+            size_bytes: Some(8192),
+            can_eject: true,
+            encrypted: None,
+        }];
+        attach_encryption(&mut devices, &snapshot.encrypted);
+        assert_eq!(devices.len(), 1, "unlocked volume must not add a second locked row");
+        let enc_ref = devices[0]
+            .encrypted
+            .as_ref()
+            .expect("cleartext device should know its backing encrypted volume");
+        assert_eq!(enc_ref.object_path, "/org/freedesktop/UDisks2/block_devices/sdb2");
+        assert_eq!(enc_ref.hint, "LUKS2");
+        assert_eq!(
+            enc_ref.cleartext_object,
+            "/org/freedesktop/UDisks2/block_devices/dm_2d0"
+        );
+        assert!(devices[0].can_lock_encrypted());
+        assert!(!devices[0].is_locked_encrypted());
+    }
+
+    /// Live check against the running host UDisks2 service. Not part of the
+    /// default suite because headless CI or Windows may not have UDisks2.
+    #[test]
+    #[ignore = "requires a live UDisks2 system bus"]
+    fn live_udisks_snapshot_parses_on_system_bus() {
+        let snapshot = fetch_udisks_snapshot();
+        assert!(
+            !snapshot.blocks.is_empty(),
+            "expected at least one filesystem on this machine's UDisks2 bus"
+        );
+        for block in &snapshot.blocks {
+            assert!(
+                block.device.starts_with("/dev/"),
+                "unexpected device node: {:?}",
+                block.device
+            );
+            assert!(!block.object_path.is_empty());
+            assert!(!block.label.is_empty());
+        }
+        for enc in &snapshot.encrypted {
+            assert!(enc.device.starts_with("/dev/"));
+            assert!(enc.is_unlocked() || enc.is_locked());
+            if enc.is_unlocked() {
+                assert!(!enc.cleartext_device.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn normalizes_encryption_hints() {
+        assert_eq!(normalize_encryption_hint("", "crypto_LUKS2"), "LUKS2");
+        assert_eq!(normalize_encryption_hint("", "crypto_LUKS"), "LUKS");
+        assert_eq!(normalize_encryption_hint("BitLocker", ""), "BitLocker");
+        assert_eq!(normalize_encryption_hint("", "crypto_TCRYPT"), "TCRYPT");
+        assert_eq!(normalize_encryption_hint("", ""), "");
     }
 
     #[test]
@@ -1884,6 +3075,8 @@ mod tests {
             class,
             detail: String::new(),
             size_bytes: size,
+            can_eject: false,
+            encrypted: None,
         }
     }
 

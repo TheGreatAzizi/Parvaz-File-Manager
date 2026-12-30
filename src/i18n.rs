@@ -360,6 +360,51 @@ fn en(key: &str) -> &'static str {
         "mount_point" => "Mount point",
         "not_mounted" => "Not mounted — click to mount",
         "device" => "Device",
+        // encrypted volumes (LUKS)
+        "unlock" => "Unlock",
+        "lock" => "Lock",
+        "unlock_title" => "Unlock Encrypted Volume",
+        "passphrase" => "Passphrase",
+        "unlocking_failed" => "Could not unlock the device",
+        "locking_failed" => "Could not lock the device",
+        "locked_help" => "Encrypted volume — click to unlock",
+        "unmount_before_lock" => "Unmount the drive before locking it.",
+        "encrypted_volume" => "Encrypted",
+        "ejecting" => "Ejecting…",
+        "eject_failed" => "Could not eject the device",
+        "ejected_toast" => "Device ejected",
+        // network connections
+        "network" => "Network",
+        "connect_server" => "Connect to Server…",
+        "connect_server_title" => "Connect to Server",
+        "protocol" => "Protocol",
+        "proto_smb" => "SMB / Windows share",
+        "proto_sftp" => "SFTP (SSH)",
+        "proto_ftp" => "FTP",
+        "proto_dav" => "WebDAV (HTTP)",
+        "proto_davs" => "WebDAV (HTTPS)",
+        "server" => "Server",
+        "port_optional" => "Port (optional)",
+        "smb_share_optional" => "Share (optional)",
+        "remote_path_optional" => "Path (optional)",
+        "username_optional" => "Username (optional)",
+        "domain_optional" => "Domain (optional)",
+        "save_in_sidebar" => "Save in sidebar",
+        "password_note" => "Passwords are requested by the system dialog and are not stored by Parvaz.",
+        "connect" => "Connect",
+        "disconnect" => "Disconnect",
+        "edit_connection" => "Edit…",
+        "remove_connection" => "Remove",
+        "connection_failed" => "Could not connect",
+        "disconnect_failed" => "Could not disconnect",
+        "connection_removed" => "Connection removed",
+        "save_failed" => "Could not save changes",
+        "connected_short" => "Connected",
+        "not_connected_short" => "Not connected",
+        "server_required" => "Enter a server address.",
+        "server_invalid" => "The server address contains invalid characters.",
+        "port_invalid" => "Port must be a number between 1 and 65535.",
+        "proto_summary" => "SMB, SFTP, FTP and WebDAV",
         // undo / redo
         "undo" => "Undo",
         "redo" => "Redo",
@@ -712,6 +757,51 @@ fn fa(key: &str) -> &'static str {
         "mount_point" => "نقطهٔ اتصال",
         "not_mounted" => "متصل نیست — برای اتصال کلیک کنید",
         "device" => "دستگاه",
+        // encrypted volumes (LUKS)
+        "unlock" => "باز کردن قفل",
+        "lock" => "قفل کردن",
+        "unlock_title" => "باز کردن قفل حجم رمزنگاری‌شده",
+        "passphrase" => "گذرواژه",
+        "unlocking_failed" => "باز کردن قفل دستگاه ممکن نشد",
+        "locking_failed" => "قفل کردن دستگاه ممکن نشد",
+        "locked_help" => "حجم رمزنگاری‌شده — برای باز کردن قفل کلیک کنید",
+        "unmount_before_lock" => "پیش از قفل کردن، اتصال درایو را قطع کنید.",
+        "encrypted_volume" => "رمزنگاری‌شده",
+        "ejecting" => "در حال خارج کردن…",
+        "eject_failed" => "خارج کردن دستگاه ممکن نشد",
+        "ejected_toast" => "دستگاه خارج شد",
+        // network connections
+        "network" => "شبکه",
+        "connect_server" => "اتصال به سرور…",
+        "connect_server_title" => "اتصال به سرور",
+        "protocol" => "پروتکل",
+        "proto_smb" => "SMB / اشتراک ویندوز",
+        "proto_sftp" => "SFTP (SSH)",
+        "proto_ftp" => "FTP",
+        "proto_dav" => "WebDAV (HTTP)",
+        "proto_davs" => "WebDAV (HTTPS)",
+        "server" => "سرور",
+        "port_optional" => "درگاه (اختیاری)",
+        "smb_share_optional" => "اشتراک (اختیاری)",
+        "remote_path_optional" => "مسیر (اختیاری)",
+        "username_optional" => "نام کاربری (اختیاری)",
+        "domain_optional" => "دامنه (اختیاری)",
+        "save_in_sidebar" => "ذخیره در کناربرگ",
+        "password_note" => "گذرواژه با پنجرهٔ سیستم پرسیده می‌شود و در پرواز ذخیره نمی‌شود.",
+        "connect" => "اتصال",
+        "disconnect" => "قطع اتصال",
+        "edit_connection" => "ویرایش…",
+        "remove_connection" => "حذف",
+        "connection_failed" => "اتصال ممکن نشد",
+        "disconnect_failed" => "قطع اتصال ممکن نشد",
+        "connection_removed" => "اتصال حذف شد",
+        "save_failed" => "ذخیرهٔ تغییرات ممکن نشد",
+        "connected_short" => "متصل",
+        "not_connected_short" => "متصل نیست",
+        "server_required" => "نشانی سرور را وارد کنید.",
+        "server_invalid" => "نشانی سرور نویسهٔ نامعتبر دارد.",
+        "port_invalid" => "درگاه باید عددی بین ۱ تا ۶۵۵۳۵ باشد.",
+        "proto_summary" => "SMB، SFTP، FTP و WebDAV",
         // undo / redo
         "undo" => "واگرد",
         "redo" => "ازنو",
@@ -986,6 +1076,70 @@ pub fn mounted_at(path: &str) -> String {
     match lang() {
         Lang::En => format!("Mounted at {path}"),
         Lang::Fa => format!("متصل در {path}"),
+    }
+}
+
+pub fn unlocking(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Unlocking {label}…"),
+        Lang::Fa => format!("در حال باز کردن قفل {label}…"),
+    }
+}
+
+pub fn locking(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Locking {label}…"),
+        Lang::Fa => format!("در حال قفل کردن {label}…"),
+    }
+}
+
+pub fn unlocked(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Unlocked {label}"),
+        Lang::Fa => format!("قفل «{label}» باز شد"),
+    }
+}
+
+pub fn locked_device(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Locked {label}"),
+        Lang::Fa => format!("«{label}» قفل شد"),
+    }
+}
+
+pub fn unlock_prompt(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Enter the passphrase to unlock “{label}”."),
+        Lang::Fa => format!("برای باز کردن قفل «{label}» گذرواژه را وارد کنید."),
+    }
+}
+
+pub fn connecting_to(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Connecting to {label}…"),
+        Lang::Fa => format!("در حال اتصال به {label}…"),
+    }
+}
+
+pub fn connected_to(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Connected to {label}"),
+        Lang::Fa => format!("به «{label}» متصل شد"),
+    }
+}
+
+pub fn disconnected_from(label: &str) -> String {
+    match lang() {
+        Lang::En => format!("Disconnected from {label}"),
+        Lang::Fa => format!("اتصال از «{label}» قطع شد"),
+    }
+}
+
+/// "LUKS (locked)" / "LUKS (قفل‌شده)" without duplicating the hint text.
+pub fn locked_volume(hint: &str) -> String {
+    match lang() {
+        Lang::En => format!("{hint} (locked)"),
+        Lang::Fa => format!("{hint} (قفل‌شده)"),
     }
 }
 

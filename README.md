@@ -111,16 +111,18 @@ Built with **Rust**, **GTK 4** and **libadwaita** — with live Noctalia / Mater
 - **Selection tools** — *Invert selection* (`Ctrl+Shift+A`) and *Select by pattern…* (`Ctrl+Shift+S`, with `*` and `?` wildcards).
 - **Tags and ratings** (`Ctrl+Shift+G`) — assign comma-separated tags and a 1–5 star rating. They are stored in `~/.local/share/parvaz/tags.tsv`, not inside the files. *Tagged files…* lists items that already have tags.
 
-### Devices, partitions and phones
+### Devices, partitions, phones and network shares
 
-- **Live device list** — the sidebar lists USB flash drives, external and internal drives, every filesystem partition (including partitions GIO hides) and MTP/PTP phones as soon as they are plugged in.
-- **This PC overview** — the **This PC** entry opens a card-based overview of the machine: quick folder tiles plus sections for drives and partitions, removable drives, optical drives, phones and cameras, network locations and other devices. Click a card to open it (mounting first if needed); right-click for **Mount**, **Unmount** or **Open**. Network shares and GVfs phones appear here too, even when not mounted by the kernel.
+- **Live device list** — the sidebar lists USB flash drives, external and internal drives, every filesystem partition (including partitions GIO hides), locked and unlocked encrypted volumes, and MTP/PTP phones as soon as they are plugged in.
+- **This PC overview** — the **This PC** entry opens a card-based overview of the machine: quick folder tiles plus sections for drives and partitions, removable drives, optical drives, phones and cameras, network locations and other devices. Click a card to open it (mounting first if needed); right-click for **Mount**, **Unmount**, **Open**, **Lock**/**Unlock** or **Eject** where applicable. Network shares and GVfs phones appear here too, even when not mounted by the kernel.
 - **Disk usage bars** — mounted drives show a thin usage bar with a free-space caption (for example *45 GB free of 128 GB*) in the sidebar and on the overview cards; unmounted drives show their capacity and *Not mounted*. Usage is also in the device tooltip with the used percentage.
-- **Mount and unmount** — unmounted volumes appear dimmed with an accent icon. Click one to mount it and jump straight into its files, or right-click for **Mount**, **Unmount** or **Open**.
-- **Backends** — phones and removable media are mounted through GIO/GVfs (`gvfs-mtp`, `gvfs-gphoto2`, `gvfs-udisks2`), and partitions through UDisks2. Hot-plug and mount changes appear live.
+- **Mount, unmount and eject** — unmounted volumes appear dimmed with an accent icon. Click one to mount it and jump straight into its files, or right-click for **Mount**, **Unmount**, **Open** or **Eject**. Eject first unmounts a mounted filesystem and then asks GIO or UDisks2 to eject the drive/media; failures (for example a busy device) are shown as a toast without touching the data. System partitions are never offered for unmount.
+- **Encrypted volumes (LUKS)** — UDisks2 encrypted devices appear with a lock icon, even while locked. Click or choose **Unlock** to enter the passphrase in a masked dialog; Parvaz calls UDisks2 `Encrypted.Unlock`, refreshes the device list and tries to mount the cleartext filesystem. Unlocked cleartext devices offer **Lock** in the context menu; locking is refused with a reminder until the filesystem has been unmounted. Passphrases are only passed to UDisks2 in memory and are never stored or logged; wrong passphrases and D-Bus errors appear as toasts.
+- **Network connections** — the main menu's **Connect to Server…** opens a dialog for **SMB/Windows shares, SFTP, FTP and WebDAV (HTTP/HTTPS)** with server, optional port, share/path, username and SMB domain fields. Saved connections appear in a **Network** section in the sidebar and in the **This PC** overview; click to connect/open, or right-click for **Connect** / **Disconnect**, **Edit…** and **Remove**. The location bar (`Ctrl+L`) also accepts `smb://…`, `sftp://…`, `ftp://…`, `dav://…` and `davs://…` URIs (plus GIO-supported `nfs://`/`afp://`), including IPv6 literals in brackets. Filesystem opening goes through GIO/GVfs; passwords are requested by the system mount dialog and are not stored by Parvaz. Only connection metadata is saved in `~/.config/parvaz/connections.conf` (mode `0600`), and passwords included in a typed URI are stripped from the URI shown in notifications.
+- **Backends** — phones and removable media are mounted through GIO/GVfs (`gvfs-mtp`, `gvfs-gphoto2`, `gvfs-udisks2`), network shares through `gvfs`/`gvfs-smb`, and partitions and LUKS volumes through UDisks2. Hot-plug, mount and encryption changes appear live.
 - **Kernel fallback (Linux)** — if UDisks2 or GVfs does not report a volume, Parvaz also looks at sysfs, `/proc/self/mountinfo` and USB device descriptors. That path is meant to surface partitions, removable disks, optical drives that contain a disc, and phones or cameras connected over USB, including MTP/PTP devices that are plugged in but not mounted. Mounting a block device found this way uses `udisksctl` when it is available; mounting a phone uses GVfs MTP, then PTP.
-- **Not verified on real hardware** — this detection was not tested with a real flash drive, CD, external disk or phone plugged into the development machine. Treat the device list as implemented, not as hardware-proven.
-- **Windows** — the Linux `/proc`, `/sys`, UDisks2 and GVfs detection does not apply. Drives come from GLib's Windows volume monitor.
+- **Not verified on real hardware** — device detection, LUKS unlock/lock, eject and live network connections were developed without a physical USB flash drive, CD, external disk, phone, LUKS volume or SMB/SFTP/FTP/WebDAV server attached to the development machine. They are covered by automated unit tests with synthetic UDisks2/GVfs replies and URI/parser tests, and error paths are surfaced as dialogs/toasts, but real hardware and server credentials were not available for end-to-end verification. Treat these features as implemented and unit-tested, not hardware- or server-proven.
+- **Windows** — the Linux `/proc`, `/sys`, UDisks2 and GVfs detection does not apply. Drives come from GLib's Windows volume monitor; LUKS and network connections that depend on UDisks2/GVfs are Linux-only.
 
 ### Terminal
 
@@ -164,10 +166,10 @@ tar -xzf parvaz-<version>-x86_64-linux.tar.gz -C ~/.local --strip-components=1
 
 Replace `<version>` with the release number (for example `0.2.0`). The archive contains `bin/parvaz`, the desktop entry, the scalable icon, `LICENSE` and this README. Make sure `~/.local/bin` is in your `PATH`, then launch **Parvaz** from your application launcher or run `parvaz`.
 
-For USB drives, partitions and phones in the sidebar, also install the optional device stack:
+For USB drives, partitions, phones and network shares in the sidebar, also install the optional device stack (`gvfs-smb` adds SMB/Windows shares):
 
 ```sh
-sudo pacman -S --needed udisks2 gvfs gvfs-mtp gvfs-gphoto2 libmtp
+sudo pacman -S --needed udisks2 gvfs gvfs-smb gvfs-mtp gvfs-gphoto2 libmtp
 ```
 
 ### Linux AppImage (recent distributions, not only Arch)
@@ -199,7 +201,7 @@ Build them with `packaging/windows/build-windows.sh` (MinGW-w64 plus the MSYS2 G
 Known Windows limitations:
 
 - The embedded terminal (`F4`) is not available; the menu can still open an external terminal.
-- Device detection that reads `/proc`, `/sys`, UDisks2 and GVfs is Linux-only. Drives come from GLib's Windows volume monitor.
+- Device detection that reads `/proc`, `/sys`, UDisks2 and GVfs is Linux-only. Drives come from GLib's Windows volume monitor; LUKS unlock/lock and network connections that depend on UDisks2/GVfs are Linux-only.
 - Undo uses `cp`, and archives use Python; these were not checked on real Windows.
 - PDF and video previews need `pdftoppm` and `ffmpeg` on `PATH`.
 - The owner column shows a dash.
@@ -309,7 +311,7 @@ Saved values include view mode, hidden files, preview pane, sort column and dire
 - **Desktop:** Wayland compositor — developed and tested on Hyprland
 - **Runtime:** GTK 4.14+ and libadwaita 1.6+ (Arch packages: `gtk4`, `libadwaita`)
 - **Build:** Rust toolchain, edition 2021 (Arch packages: `rust`, `pkgconf`)
-- **Optional devices:** `udisks2`, `gvfs`, `gvfs-mtp`, `gvfs-gphoto2` and an MTP helper such as `libmtp`; mounted volumes are still listed without them
+- **Optional devices:** `udisks2`, `gvfs`, `gvfs-smb` (SMB shares), `gvfs-mtp`, `gvfs-gphoto2` and an MTP helper such as `libmtp`; mounted volumes are still listed without them
 - **Optional previews:** `poppler-utils` (`pdftoppm`) for PDF preview and `ffmpeg` for video preview
 - **Optional archives:** Python 3, for creating and extracting archives
 - **Font:** none to install; Vazirmatn is bundled

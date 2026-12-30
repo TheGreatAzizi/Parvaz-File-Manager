@@ -6,6 +6,7 @@ use crate::app::AppState;
 use crate::devices::{self, Device};
 use crate::i18n;
 use crate::model::{self, Location};
+use crate::network::{self, NetworkConnection};
 use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
@@ -61,6 +62,7 @@ impl Overview {
     pub fn refresh(self: &Rc<Self>) {
         let Some(app) = self.app.upgrade() else { return };
         let devices = app.sidebar.device_list();
+        let connections = app.sidebar.connections();
         self.device_count.set(devices.len());
 
         while let Some(child) = self.content.first_child() {
@@ -89,6 +91,69 @@ impl Overview {
                 self.content.append(&section(i18n::tr(key), &flow));
             }
         }
+
+        self.content
+            .append(&self.network_section(&devices, &connections));
+    }
+
+    fn network_section(&self, devices: &[Device], connections: &[NetworkConnection]) -> gtk::Widget {
+        let flow = overview_flow(3);
+        let connect = overview_action_card(
+            "network-server-symbolic",
+            i18n::tr("connect_server"),
+            i18n::tr("proto_summary"),
+            i18n::tr("proto_summary"),
+        );
+        {
+            let weak = self.app.clone();
+            connect.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    network::show_connect_dialog(&app, None);
+                }
+            });
+        }
+        flow.insert(&connect, -1);
+
+        for conn in connections {
+            let connected = network::connected_path(conn, devices).is_some();
+            let status = i18n::tr(if connected {
+                "connected_short"
+            } else {
+                "not_connected_short"
+            });
+            let icon = if conn.scheme == "smb" {
+                "folder-remote-symbolic"
+            } else {
+                "network-server-symbolic"
+            };
+            let detail = format!("{} · {}", conn.protocol_label(), status);
+            let mut tooltip = conn.tooltip();
+            tooltip.push_str("\n");
+            tooltip.push_str(&detail);
+            let card = overview_action_card(icon, &conn.display_label(), &detail, &tooltip);
+            {
+                let weak = self.app.clone();
+                let conn = conn.clone();
+                card.connect_clicked(move |_| {
+                    if let Some(app) = weak.upgrade() {
+                        network::activate_connection(&app, &conn);
+                    }
+                });
+            }
+            {
+                let weak = self.app.clone();
+                let conn = conn.clone();
+                let widget = card.clone();
+                let gesture = gtk::GestureClick::new();
+                gesture.set_button(gdk::BUTTON_SECONDARY);
+                gesture.connect_pressed(move |_, _, x, y| {
+                    network::show_connection_menu(&widget, &conn, &weak, x, y);
+                });
+                card.add_controller(gesture);
+            }
+            flow.insert(&card, -1);
+        }
+        section(i18n::tr("network_locations"), &flow)
     }
 
     fn hero(&self, devices: &[Device]) -> gtk::Widget {
@@ -316,6 +381,42 @@ impl Overview {
         container.append(&body);
         container.upcast()
     }
+}
+
+fn overview_action_card(icon_name: &str, title_text: &str, detail_text: &str, tooltip: &str) -> gtk::Button {
+    let card = gtk::Button::new();
+    card.add_css_class("parvaz-overview-card");
+    card.set_size_request(250, -1);
+    card.set_hexpand(true);
+    card.set_valign(gtk::Align::Start);
+    card.set_tooltip_text(Some(tooltip));
+
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    row.set_valign(gtk::Align::Center);
+    let icon = gtk::Image::from_icon_name(icon_name);
+    icon.set_pixel_size(30);
+    icon.set_valign(gtk::Align::Center);
+    icon.add_css_class("parvaz-overview-card-icon");
+    row.append(&icon);
+
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    text.set_hexpand(true);
+    text.set_valign(gtk::Align::Center);
+    let title = gtk::Label::new(Some(title_text));
+    title.set_xalign(0.0);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.add_css_class("parvaz-overview-card-title");
+    text.append(&title);
+    if !detail_text.is_empty() {
+        let detail = gtk::Label::new(Some(detail_text));
+        detail.set_xalign(0.0);
+        detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        detail.add_css_class("parvaz-overview-card-detail");
+        text.append(&detail);
+    }
+    row.append(&text);
+    card.set_child(Some(&row));
+    card
 }
 
 fn overview_flow(max_per_line: u32) -> gtk::FlowBox {

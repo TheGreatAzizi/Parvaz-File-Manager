@@ -18,9 +18,9 @@ chmod +x Parvaz-<version>-x86_64.AppImage
 If FUSE is not available, run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
 Build it with `packaging/build-appimage.sh` on Ubuntu 24.04.
 
-Optional helpers used by some features: `udisks2` (mounting devices),
-`gvfs` with the MTP backend (phones over USB), `poppler-utils` (PDF preview)
-and `ffmpeg` (video preview).
+Optional helpers used by some features: `udisks2` (mounting devices and LUKS
+unlock/lock), `gvfs` with the SMB and MTP backends (network shares and phones
+over USB), `poppler-utils` (PDF preview) and `ffmpeg` (video preview).
 
 ## Linux: build from source
 

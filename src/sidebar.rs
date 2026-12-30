@@ -6,9 +6,10 @@
 //! volumes are listed too and are mounted on click.
 
 use crate::app::AppState;
-use crate::devices::{self, BlockDevice, Device};
+use crate::devices::{self, Device, UDisksSnapshot};
 use crate::i18n;
 use crate::model::{self, Location};
+use crate::network::{self, NetworkConnection};
 use gtk::gdk;
 use gtk::gio;
 use gtk::glib;
@@ -25,6 +26,8 @@ enum Target {
     Trash,
     Computer,
     Device(Device),
+    Connection(NetworkConnection),
+    ConnectServer,
 }
 
 struct ItemInfo {
@@ -50,7 +53,8 @@ pub struct Sidebar {
     entries: RefCell<Vec<Entry>>,
     targets: RefCell<Vec<Option<Target>>>,
     bookmarks: RefCell<Vec<PathBuf>>,
-    blocks: RefCell<Vec<BlockDevice>>,
+    snapshot: RefCell<UDisksSnapshot>,
+    connections: RefCell<Vec<NetworkConnection>>,
     /// Last device list rendered, shared with the "This PC" overview so both
     /// views stay in sync without scanning sysfs/UDisks twice.
     device_list: RefCell<Vec<Device>>,
@@ -112,6 +116,16 @@ impl Sidebar {
                             devices::activate_device(&app, &dev);
                         }
                     }
+                    Target::Connection(conn) => {
+                        if let Some(app) = app_for_rows.upgrade() {
+                            network::activate_connection(&app, &conn);
+                        }
+                    }
+                    Target::ConnectServer => {
+                        if let Some(app) = app_for_rows.upgrade() {
+                            network::show_connect_dialog(&app, None);
+                        }
+                    }
                 }
                 let _ = list;
             });
@@ -159,7 +173,8 @@ impl Sidebar {
                 entries: RefCell::new(Vec::new()),
                 targets: RefCell::new(Vec::new()),
                 bookmarks: RefCell::new(bookmarks),
-                blocks: RefCell::new(Vec::new()),
+                snapshot: RefCell::new(UDisksSnapshot::default()),
+                connections: RefCell::new(network::load_connections()),
                 device_list: RefCell::new(Vec::new()),
                 block_fetching: Cell::new(false),
                 block_loaded: Cell::new(false),
@@ -206,20 +221,20 @@ impl Sidebar {
             return;
         }
         let weak = Rc::downgrade(self);
-        let (tx, rx) = mpsc::channel::<Vec<BlockDevice>>();
+        let (tx, rx) = mpsc::channel::<UDisksSnapshot>();
         std::thread::spawn(move || {
-            let _ = tx.send(devices::fetch_udisks_blocks());
+            let _ = tx.send(devices::fetch_udisks_snapshot());
         });
         // Never poll forever if the worker gets stuck on a dead system bus.
         let started = std::time::Instant::now();
         glib::timeout_add_local(Duration::from_millis(30), move || match rx.try_recv() {
-            Ok(blocks) => {
+            Ok(snapshot) => {
                 if let Some(sb) = weak.upgrade() {
                     sb.block_fetching.set(false);
                     sb.block_loaded.set(true);
-                    let changed = *sb.blocks.borrow() != blocks;
+                    let changed = *sb.snapshot.borrow() != snapshot;
                     if changed {
-                        *sb.blocks.borrow_mut() = blocks;
+                        *sb.snapshot.borrow_mut() = snapshot;
                         sb.render();
                     }
                 }
@@ -334,12 +349,12 @@ impl Sidebar {
         }));
 
         // Mounted + unmounted volumes/phones (GIO) and partitions (UDisks2).
-        let devs = devices::list_devices(&self.blocks.borrow());
+        let devs = devices::list_devices(&self.snapshot.borrow());
         *self.device_list.borrow_mut() = devs.clone();
         if !devs.is_empty() {
             entries.push(Entry::Separator);
             entries.push(Entry::Heading(i18n::tr("devices").to_string()));
-            for dev in devs {
+            for dev in &devs {
                 let usage = dev.usage();
                 let mut tooltip = dev.tooltip.clone();
                 let subtitle = if let Some(u) = usage {
@@ -367,9 +382,46 @@ impl Sidebar {
                     tooltip,
                     subtitle,
                     fraction: usage.map(|u| u.used_fraction()),
-                    target: Target::Device(dev),
+                    target: Target::Device(dev.clone()),
                 }));
             }
+        }
+
+        // Network connections: one-shot connect action plus saved servers.
+        entries.push(Entry::Separator);
+        entries.push(Entry::Heading(i18n::tr("network").to_string()));
+        entries.push(Entry::Item(ItemInfo {
+            label: i18n::tr("connect_server").to_string(),
+            icon: gio::ThemedIcon::new("network-server-symbolic").upcast(),
+            target: Target::ConnectServer,
+            tooltip: i18n::tr("proto_summary").to_string(),
+            subtitle: None,
+            fraction: None,
+        }));
+        for conn in self.connections.borrow().clone() {
+            let connected = network::connected_path(&conn, &devs).is_some();
+            let subtitle = i18n::tr(if connected {
+                "connected_short"
+            } else {
+                "not_connected_short"
+            })
+            .to_string();
+            let mut tooltip = conn.tooltip();
+            tooltip.push_str("\n");
+            tooltip.push_str(&subtitle);
+            entries.push(Entry::Item(ItemInfo {
+                label: conn.display_label(),
+                icon: gio::ThemedIcon::new(if conn.scheme == "smb" {
+                    "folder-remote-symbolic"
+                } else {
+                    "network-server-symbolic"
+                })
+                .upcast(),
+                target: Target::Connection(conn),
+                tooltip,
+                subtitle: Some(subtitle),
+                fraction: None,
+            }));
         }
 
         // Rebuild the ListBox.
@@ -468,6 +520,18 @@ impl Sidebar {
                         });
                         row.add_controller(gesture);
                     }
+                    if let Target::Connection(conn) = &info.target {
+                        row.add_css_class("parvaz-sidebar-connection");
+                        let gesture = gtk::GestureClick::new();
+                        gesture.set_button(gdk::BUTTON_SECONDARY);
+                        let app_w = self.app.clone();
+                        let conn_c = conn.clone();
+                        let row_c = row.clone();
+                        gesture.connect_pressed(move |_, _n, x, y| {
+                            network::show_connection_menu(&row_c, &conn_c, &app_w, x, y);
+                        });
+                        row.add_controller(gesture);
+                    }
                     targets.push(Some(info.target.clone()));
                 }
             }
@@ -496,6 +560,12 @@ impl Sidebar {
                 (Some(Target::Device(dev)), Location::Local(loc)) => {
                     dev.mount_path.as_deref() == Some(loc.as_path())
                 }
+                (Some(Target::Connection(conn)), Location::Local(loc)) => {
+                    network::location_in_connection(conn, loc)
+                        || network::connected_path(conn, &self.device_list.borrow())
+                            .map(|p| loc == &p)
+                            .unwrap_or(false)
+                }
                 (Some(Target::Trash), Location::Trash) => true,
                 (Some(Target::Computer), Location::Computer) => true,
                 _ => false,
@@ -513,6 +583,59 @@ impl Sidebar {
         }
         drop(targets);
         self.syncing.set(false);
+    }
+
+    /// Saved network connections shown in the sidebar and overview.
+    pub fn connections(&self) -> Vec<NetworkConnection> {
+        self.connections.borrow().clone()
+    }
+
+    /// Add a saved connection, or replace `old` when editing, and persist it.
+    pub fn upsert_connection(&self, conn: NetworkConnection, old: Option<&NetworkConnection>) {
+        let mut list = self.connections.borrow().clone();
+        if let Some(old) = old {
+            if let Some(pos) = list.iter().position(|c| c == old) {
+                list[pos] = conn;
+            } else if !list.iter().any(|c| c == &conn) {
+                list.push(conn);
+            }
+        } else if !list.iter().any(|c| c == &conn) {
+            list.push(conn);
+        }
+        let mut deduped: Vec<NetworkConnection> = Vec::with_capacity(list.len());
+        for c in &list {
+            if !deduped.contains(c) {
+                deduped.push(c.clone());
+            }
+        }
+        match network::save_connections(&deduped) {
+            Ok(()) => {
+                *self.connections.borrow_mut() = deduped;
+                self.render();
+            }
+            Err(e) => {
+                if let Some(app) = self.app.upgrade() {
+                    app.toast(&format!("{}: {}", i18n::tr("save_failed"), e));
+                }
+            }
+        }
+    }
+
+    /// Remove a saved connection and persist the change.
+    pub fn remove_connection(&self, conn: &NetworkConnection) {
+        let mut list = self.connections.borrow().clone();
+        list.retain(|c| c != conn);
+        match network::save_connections(&list) {
+            Ok(()) => {
+                *self.connections.borrow_mut() = list;
+                self.render();
+            }
+            Err(e) => {
+                if let Some(app) = self.app.upgrade() {
+                    app.toast(&format!("{}: {}", i18n::tr("save_failed"), e));
+                }
+            }
+        }
     }
 
     /// Snapshot of the merged GIO/UDisks2/kernel device list used by the

@@ -1704,6 +1704,16 @@ impl Browser {
             self.navigate(Location::Trash, true);
             return;
         }
+        if let Some((scheme, _)) = raw.split_once("://") {
+            if !scheme.eq_ignore_ascii_case("file")
+                && (crate::network::is_supported_scheme(scheme)
+                    || crate::network::is_remote_uri(&raw))
+            {
+                self.hide_location_edit();
+                crate::network::open_uri(&app, &raw);
+                return;
+            }
+        }
         let expanded: PathBuf = if raw.starts_with("file://") {
             match gio::File::for_uri(&raw).path() {
                 Some(p) => p,

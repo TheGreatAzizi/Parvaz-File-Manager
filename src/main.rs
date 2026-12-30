@@ -15,6 +15,7 @@ mod dialogs;
 mod fileops;
 mod i18n;
 mod model;
+mod network;
 mod openwith;
 mod overview;
 mod prefs;

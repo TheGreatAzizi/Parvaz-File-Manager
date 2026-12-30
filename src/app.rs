@@ -97,6 +97,7 @@ fn build_app_menu() -> gio::Menu {
     file.append(Some(i18n::tr("new_tab")), Some("win.new-tab"));
     file.append(Some(i18n::tr("new_folder")), Some("win.new-folder"));
     file.append(Some(i18n::tr("new_file")), Some("win.new-file"));
+    file.append(Some(i18n::tr("connect_server")), Some("win.connect-server"));
     menu.append_section(None, &file);
 
     let edit = gio::Menu::new();
@@ -1510,6 +1511,9 @@ impl AppState {
         self.add_simple("win.go-home", |app| {
             app.navigate_active(Location::Local(glib::home_dir()));
         });
+        self.add_simple("win.connect-server", |app| {
+            crate::network::show_connect_dialog(app, None);
+        });
 
         // --- help / settings ---
         self.add_simple("win.settings", |app| {
@@ -1573,6 +1577,7 @@ impl AppState {
                     "win.new-tab"
                     | "win.close-tab"
                     | "win.quit"
+                    | "win.connect-server"
                     | "win.settings"
                     | "win.shortcuts"
                     | "win.about"
@@ -1623,6 +1628,7 @@ impl AppState {
         set("win.settings", true);
         set("win.shortcuts", true);
         set("win.about", true);
+        set("win.connect-server", true);
 
         set("win.open", !trash && n > 0);
         set("win.open-with", !trash && any_file);

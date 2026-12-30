@@ -666,6 +666,21 @@ popover.parvaz-context-menu modelbutton:hover {
   opacity: 1;
 }
 
+.parvaz-sidebar row.parvaz-sidebar-connection image {
+  color: @parvaz_accent;
+  opacity: 0.9;
+}
+
+.parvaz-sidebar row.parvaz-sidebar-connection:hover:not(:selected) image {
+  color: @parvaz_fg;
+  opacity: 1;
+}
+
+.parvaz-sidebar row.parvaz-sidebar-connection:selected image {
+  color: @parvaz_accent_fg;
+  opacity: 1;
+}
+
 /* Selected sidebar rows keep readable labels on the solid accent fill,
  * overriding the dimmed/italic style of unmounted devices. */
 .parvaz-sidebar row.parvaz-sidebar-item:selected label {

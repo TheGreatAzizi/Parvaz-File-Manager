@@ -268,6 +268,56 @@ pub fn show_about(parent: &impl IsA<gtk::Window>) {
     about.present();
 }
 
+/// Ask for a masked passphrase (for example a LUKS unlock key).
+pub fn prompt_passphrase<F>(
+    parent: &impl IsA<gtk::Window>,
+    heading: &str,
+    body: &str,
+    ok_label: &str,
+    on_ok: F,
+) where
+    F: FnOnce(String) + 'static,
+{
+    let dialog = adw::MessageDialog::new(Some(parent), Some(heading), Some(body));
+    let entry = gtk::PasswordEntry::new();
+    entry.set_placeholder_text(Some(i18n::tr("passphrase")));
+    entry.set_show_peek_icon(true);
+    entry.set_activates_default(true);
+    entry.set_margin_top(6);
+    dialog.set_extra_child(Some(&entry));
+
+    dialog.add_response("cancel", i18n::tr("cancel"));
+    dialog.add_response("ok", ok_label);
+    dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("cancel");
+    dialog.set_response_enabled("ok", false);
+
+    let d2 = dialog.clone();
+    entry.connect_changed(move |entry| {
+        d2.set_response_enabled("ok", !entry.text().is_empty());
+    });
+    let d3 = dialog.clone();
+    entry.connect_activate(move |entry| {
+        if !entry.text().is_empty() {
+            d3.response("ok");
+        }
+    });
+
+    let focus = entry.clone();
+    glib::timeout_add_local_once(Duration::from_millis(90), move || {
+        focus.grab_focus();
+    });
+    dialog.choose(None::<&gio::Cancellable>, move |response| {
+        if response == "ok" {
+            let pass = entry.text().to_string();
+            if !pass.is_empty() {
+                on_ok(pass);
+            }
+        }
+    });
+}
+
 /// Ask for free text (patterns, etc.).
 pub fn prompt_text<F>(
     parent: &impl IsA<gtk::Window>,
